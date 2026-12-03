@@ -201,6 +201,39 @@ def test_client_endpoints_pagination_chunking_and_create_payload():
     assert [len(batch) for batch in add_batches] == [50, 50, 20]
 
 
+def test_pagination_continues_when_server_caps_page_size_below_requested():
+    fnmusic = load_fnmusic()
+    dataset = [{"guid": f"cap-{i}", "title": f"Track {i}"} for i in range(5)]
+    pages_requested = []
+
+    def transport(method, url, headers, body, timeout):
+        parsed = urlsplit(url)
+        if parsed.path == "/music/api/v1/user/password-login":
+            return 200, {}, json.dumps({"code": 0, "data": {"userToken": "tok-cap"}})
+        qs = parse_qs(parsed.query)
+        page = int(qs["page"][0])
+        assert int(qs["size"][0]) == 200
+        pages_requested.append((parsed.path, page))
+        start = (page - 1) * 2
+        chunk = dataset[start : start + 2]
+        return 200, {}, json.dumps({"code": 0, "data": {"list": chunk, "total": len(dataset)}})
+
+    client = fnmusic.FnMusicClient("http://127.0.0.1:5666", "alice", "pw", transport=transport)
+    all_tracks = client.list_all_tracks()
+    playlist_tracks = client.list_playlist_tracks("pl-1")
+
+    assert [t["guid"] for t in all_tracks] == [f"cap-{i}" for i in range(5)]
+    assert [t["guid"] for t in playlist_tracks] == [f"cap-{i}" for i in range(5)]
+    assert pages_requested == [
+        ("/music/api/v1/track/list", 1),
+        ("/music/api/v1/track/list", 2),
+        ("/music/api/v1/track/list", 3),
+        ("/music/api/v1/track/playlist-detail/list", 1),
+        ("/music/api/v1/track/playlist-detail/list", 2),
+        ("/music/api/v1/track/playlist-detail/list", 3),
+    ]
+
+
 def test_match_fnmusic_track_prefers_path_suffix_then_title_artist_fallback():
     fnmusic = load_fnmusic()
     tracks = [

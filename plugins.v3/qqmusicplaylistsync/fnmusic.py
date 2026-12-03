@@ -340,7 +340,7 @@ class FnMusicClient:
                 new_rows += 1
             if total is not None and len(collected) >= total:
                 break
-            if len(rows) < size or new_rows == 0:
+            if (total is None and len(rows) < size) or new_rows == 0:
                 break
             page += 1
         return collected
