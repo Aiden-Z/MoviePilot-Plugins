@@ -64,7 +64,7 @@ def netease_playlist_id(value):
     return candidate
 
 
-def normalize_netease_song(raw):
+def normalize_netease_song(raw, privilege=None):
     sid = str(raw.get("id") or "")
     title = html.unescape(str(raw.get("name") or "")).strip()
     artists = list(dict.fromkeys(html.unescape(str(artist.get("name") or "")).strip()
@@ -81,12 +81,21 @@ def normalize_netease_song(raw):
         cover = ""
     elif cover_url.scheme == "http":
         cover = "https:" + cover[5:]
+    priv = privilege if privilege is not None else raw.get("privilege")
+    st_val = 0
+    if isinstance(priv, dict) and priv.get("st") is not None:
+        try:
+            st_val = int(priv.get("st", 0))
+        except (TypeError, ValueError):
+            st_val = 0
+    copyright_unavailable = bool(raw.get("noCopyrightRcmd") or st_val < 0)
     return {"mid": media_key("netease", sid), "id": int(sid), "source": "netease", "source_id": sid,
             "title": title, "artists": artists, "album": html.unescape(str(album.get("name") or "")),
             "album_mid": media_key("netease", album["id"]) if album.get("id") else "",
             "duration": int(raw.get("dt", raw.get("duration", 0)) or 0) // 1000,
             "year": int(date[:4]) if date else None, "release_date": date,
-            "track_number": int(raw.get("no") or raw.get("position") or 0) or None, "cover_url": cover}
+            "track_number": int(raw.get("no") or raw.get("position") or 0) or None, "cover_url": cover,
+            "copyright_unavailable": copyright_unavailable}
 
 
 def fetch_netease_playlist(request, pid, batch_size=200):
@@ -104,6 +113,15 @@ def fetch_netease_playlist(request, pid, batch_size=200):
     ids = [str(item.get("id") or "") for item in (playlist.get("trackIds") or raw_tracks)]
     if len(ids) != expected or len(set(ids)) != len(ids) or any(not sid.isdigit() or sid == "0" for sid in ids):
         raise PlaylistError(f"网易云歌单清单不完整：读取 {len(ids)}/{expected} 首，保留上次完整快照")
+    privileges_by_id = {}
+
+    def record_privileges(rows):
+        for entry in rows or []:
+            if isinstance(entry, dict) and entry.get("id") is not None:
+                privileges_by_id[str(entry["id"])] = entry
+
+    record_privileges(response.get("privileges"))
+    record_privileges(playlist.get("privileges"))
     wanted_ids = set(ids)
     by_id = {str(song.get("id")): song for song in raw_tracks if str(song.get("id")) in wanted_ids}
     missing = [sid for sid in ids if sid not in by_id]
@@ -113,10 +131,11 @@ def fetch_netease_playlist(request, pid, batch_size=200):
         if detail.get("code") != 200 or not isinstance(detail.get("songs"), list):
             raise PlaylistError("网易云歌曲详情未完整返回，保留上次完整快照")
         by_id.update({str(song.get("id")): song for song in detail["songs"] if str(song.get("id")) in batch})
+        record_privileges(detail.get("privileges"))
     songs, unavailable = [], []
     for sid in ids:
         try:
-            songs.append(normalize_netease_song(by_id.get(sid, {})))
+            songs.append(normalize_netease_song(by_id.get(sid, {}), privilege=privileges_by_id.get(sid)))
         except (PlaylistError, TypeError, ValueError, OverflowError):
             unavailable.append({"songid": sid, "reason": "网易云暂未提供可用歌曲信息"})
     return {"id": media_key("netease", pid), "title": html.unescape(str(playlist.get("name") or "网易云歌单")),
@@ -259,6 +278,7 @@ def normalize_song(raw: dict) -> dict:
         "year": int(date[:4]) if date[:4].isdigit() else None,
         "release_date": date,
         "track_number": int(raw.get("index_album") or 0) or None,
+        "copyright_unavailable": bool(raw.get("copyright_unavailable")),
     }
 
 
@@ -316,6 +336,7 @@ def fetch_playlist(request_page, pid: str, page_size: int = 1000, fetch_filtered
             except PlaylistError:
                 continue
             if str(song["id"]) in unavailable:
+                song["copyright_unavailable"] = True
                 unique[song["mid"]] = song
                 unavailable.pop(str(song["id"]))
     return {"id": pid, "title": title, "cover_url": cover_url, "total": len(unique), "songs": list(unique.values()),
@@ -385,6 +406,7 @@ def merge_playlists(previous, snapshots, errors, configured, now):
                 if raw_mid == mid:
                     item["song"] = song
                 item["last_seen"] = now
+                item["ever_in_playlist"] = True
                 if fp and mid not in recordings.setdefault(fp, []):
                     recordings[fp].append(mid)
             entry.update({k: snapshot[k] for k in ("id", "title", "total")})
@@ -397,6 +419,7 @@ def merge_playlists(previous, snapshots, errors, configured, now):
             entry["last_error"] = errors[pid]
     for item in tracks.values():
         item["playlist_ids"] = []
+        item.setdefault("ever_in_playlist", True)
     for pid in configured:
         for mid in playlists[pid]["mids"]:
             if mid in tracks:
@@ -422,16 +445,21 @@ def merge_playlists(previous, snapshots, errors, configured, now):
 
 
 def summary(state: dict) -> dict:
-    counts = {k: 0 for k in ("pending", "subscribed", "library", "failed")}
+    counts = {k: 0 for k in ("pending", "subscribed", "library", "failed", "not_found")}
+    fnmusic_synced = 0
     for item in state.get("tracks", {}).values():
         if item.get("present"):
-            counts[item["status"]] = counts.get(item["status"], 0) + 1
+            status = item.get("status") or "pending"
+            counts[status] = counts.get(status, 0) + 1
+            if item.get("fnmusic_synced"):
+                fnmusic_synced += 1
     return {
         "playlist": state.get("playlist", {}),
         "playlists": [{k: v for k, v in entry.items() if k != "mids"}
                       for entry in state.get("playlists", {}).values() if entry.get("enabled")],
         "tracked": sum(counts.values()),
         **counts,
+        "fnmusic_synced": fnmusic_synced,
         "last_fetch": state.get("last_fetch"),
         "last_sync": state.get("last_sync"),
         "last_error": state.get("last_error", ""),
