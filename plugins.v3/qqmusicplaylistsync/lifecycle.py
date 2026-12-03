@@ -78,10 +78,12 @@ def song_lifecycle(state, registry, tasks, transfers, *, library_files=None, fil
             states[mid] = _state("failed", "等待重试", "订阅创建未完成，将按计划重试", tone="warn")
         elif item.get("status") == "library":
             states[mid] = _state("unknown", "状态待确认", "原入库文件暂未找到，请检查音乐目录")
+        elif item.get("status") == "not_found":
+            states[mid] = _state("not_found", "未搜到已跳过", "订阅在等待期后仍未找到可用资源，已自动跳过")
         else:
             states[mid] = _state("searching", "待搜索", "等待 MP 搜索和匹配可用资源")
 
-    rank = {"searching": 0, "pending": 0, "failed": 0, "unknown": 1, "download_failed": 2,
+    rank = {"not_found": 0, "searching": 0, "pending": 0, "failed": 0, "unknown": 1, "download_failed": 2,
             "transfer_failed": 2, "downloading": 3, "downloaded": 4, "library": 5}
     for torrent_hash, entry in registry.items():
         sources = dict(zip(entry.get("files", []), entry.get("fullpaths", [])))
