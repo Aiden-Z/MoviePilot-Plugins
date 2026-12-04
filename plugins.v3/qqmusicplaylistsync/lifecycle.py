@@ -70,6 +70,8 @@ def song_lifecycle(state, registry, tasks, transfers, *, library_files=None, fil
             failed = bool(item.get("cache_import_error"))
             states[mid] = _state("transfer_failed" if failed else "downloaded", "整理失败" if failed else "待入库",
                 item.get("cache_import_error") or "已找到完整下载缓存，等待 MP 整理入库", 1, "warn" if failed else "purple")
+        elif item.get("status") == "not_found":
+            states[mid] = _state("not_found", "未搜到已跳过", "订阅在等待期后仍未找到可用资源，已自动跳过")
         elif mid in (download_errors or {}):
             states[mid] = _state("download_failed", "下载提交失败", download_errors[mid]["reason"], tone="warn")
         elif item.get("status") == "pending":
@@ -78,8 +80,6 @@ def song_lifecycle(state, registry, tasks, transfers, *, library_files=None, fil
             states[mid] = _state("failed", "等待重试", "订阅创建未完成，将按计划重试", tone="warn")
         elif item.get("status") == "library":
             states[mid] = _state("unknown", "状态待确认", "原入库文件暂未找到，请检查音乐目录")
-        elif item.get("status") == "not_found":
-            states[mid] = _state("not_found", "未搜到已跳过", "订阅在等待期后仍未找到可用资源，已自动跳过")
         else:
             states[mid] = _state("searching", "待搜索", "等待 MP 搜索和匹配可用资源")
 

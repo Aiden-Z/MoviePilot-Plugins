@@ -162,12 +162,20 @@ test('v1.12.0 config parses guardrail and Feiniu Music settings cleanly', async 
     fnmusic_auto_scan: true,
     fnmusic_remove_missing: false,
   }}, {emit:(...args)=>emitted.push(args)})();
+  const switches = [];
+  const texts = [];
   const visit = node => {
+    if (typeof node === 'string' || typeof node === 'number') { texts.push(String(node)); return; }
     if (!node || typeof node !== 'object') return;
+    if (node.type === 'input' && node.props?.role === 'switch') switches.push(node.props['aria-label']);
     if (node.type === 'button' && node.props?.['aria-label'] === '保存设置') node.props.onClick();
-    for (const child of [node.props, node.children].flat()) if (child && typeof child === 'object') visit(child);
+    for (const child of [node.props, node.children].flat()) visit(child);
   };
   visit(tree);
+  assert.ok(!switches.some(label => String(label).includes('移出飞牛')));
+  const configText = texts.join(' | ');
+  assert.match(configText, /只增不删/);
+  assert.match(configText, /版权下架/);
   const saved = emitted.find(item => item[0] === 'save')[1];
   assert.equal(saved.max_active_subscriptions, 0);
   assert.equal(saved.batch_limit, 5);
@@ -255,4 +263,63 @@ test('v1.12.0 page renders not_found, Feiniu Music sync counters, action buttons
     'plugin/QQMusicPlaylistSync/page_sync_fnmusic',
     'plugin/QQMusicPlaylistSync/page_retry_not_found',
   ]);
+});
+
+test('notFoundCount becomes 0 instead of falling back to stale overview.not_found after live update', async () => {
+  const {createPage} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  let mountedCb;
+  const Vue = {
+    defineComponent:v=>v,
+    ref:v=>({value:v}),
+    computed:fn=>({get value(){return fn();}}),
+    watch:()=>{},
+    onMounted:cb=>{mountedCb=cb;},
+    onBeforeUnmount:()=>{},
+    h:(type,props,children)=>({type,props,children}),
+  };
+  const pageData = {
+    success: true,
+    enabled: true,
+    dry_run: false,
+    interval_minutes: 60,
+    unselected_cleanup_days: 0,
+    max_active_subscriptions: 20,
+    batch_limit: 10,
+    subscribe_sites: [],
+    give_up_days: 3,
+    not_found_cooldown_days: 0,
+    fnmusic: {enabled: false, configured: false, playlist_name: 'FN', synced: 0, last_sync: null, last_error: ''},
+    overview: {tracked: 2, library: 1, not_found: 1, fnmusic_synced: 0, last_sync: 1700000000, last_error: ''},
+    playlists: [],
+    songs: [
+      {id: '1', title: 'Track 1', artists: ['A'], album: 'Al', status: 'library', playlist_ids: []},
+      {id: '2', title: 'Track 2', artists: ['B'], album: 'Al', status: 'not_found', status_label: '未搜到已跳过', playlist_ids: []},
+    ],
+    downloads: [],
+    checks: [],
+    status_counts: {library: 1, not_found: 1},
+    settings: {downloader: 'QB', save_path: '/dl', library_path: '/lib', transfer_type: 'link', follow_mp: {}},
+    downloader_status: {available: true, type: 'qbittorrent'},
+  };
+  const api = {
+    get: async path => path.endsWith('page_data')
+      ? pageData
+      : {success: true, song_states: {'2': {status: 'pending', status_label: '待订阅'}}, downloads: [], status_updated_at: 200},
+    post: async () => ({success: true}),
+  };
+  const render = createPage(Vue).setup({api, pluginId:'QQMusicPlaylistSync'}, {emit:()=>{}});
+  await mountedCb();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const texts = [];
+  const buttons = [];
+  const visit = node => {
+    if (typeof node === 'string' || typeof node === 'number') { texts.push(String(node)); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'button' && node.props?.['aria-label']) buttons.push(node.props['aria-label']);
+    for (const child of [node.children].flat()) visit(child);
+  };
+  visit(render());
+  const fullText = texts.join(' | ');
+  assert.match(fullText, /未搜到已跳过 0/);
+  assert.ok(!buttons.includes('重试未搜到'));
 });

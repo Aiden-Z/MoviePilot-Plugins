@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import sys
@@ -871,3 +872,219 @@ def test_zero_guardrail_values_preserved_and_empty_sites_passes_none(load_plugin
     assert res["success"] is True
     assert res["created"] == 2
     assert all(call["sites"] is None for call in subscribe_calls)
+
+
+def test_maintain_subscriptions_isolates_delete_errors_checks_ownership_and_clears_download_errors(load_plugin, monkeypatch, tmp_path):
+    module, make = load_plugin
+    now = time.time()
+    day = 86400
+    secret_pw = "SuperSecretDeleteErr!42"
+    secret_hash = hashlib.sha256(secret_pw.encode("utf-8")).hexdigest()
+
+    warnings = []
+    monkeypatch.setattr(module.logger, "warning", lambda msg, *_a, **_k: warnings.append(str(msg)))
+
+    deleted_sids = []
+    subscribe_calls = []
+    subs = {
+        101: SimpleNamespace(id=101, music_type="recording", best_version=0, media_source="qqmusic", media_id="err_del", last_search="2026-12-01"),
+        102: SimpleNamespace(id=102, music_type="recording", best_version=1, media_source="qqmusic", media_id="wash_sub", last_search="2026-12-01"),
+        103: SimpleNamespace(id=103, music_type="recording", best_version=0, media_source="qqmusic", media_id="retire_ok", last_search="2026-12-01"),
+    }
+
+    def delete_sub(sid):
+        if sid == 101:
+            raise RuntimeError(f"delete boom password={secret_pw} hash={secret_hash}")
+        deleted_sids.append(sid)
+        subs.pop(sid, None)
+
+    monkeypatch.setattr(module, "list_subscriptions", lambda *_a, **_k: SimpleNamespace(items=list(subs.values()), has_next=False))
+    monkeypatch.setattr(module, "list_subscription_history", lambda *_a, **_k: SimpleNamespace(items=[], has_next=False))
+    monkeypatch.setattr(
+        module,
+        "SubscribeChain",
+        lambda: SimpleNamespace(
+            add=lambda **kw: subscribe_calls.append(kw) or (202, ""),
+            subscription_repository=SimpleNamespace(get=lambda sid: subs.get(sid), delete=delete_sub),
+            subscription_search_repository=SimpleNamespace(enqueue=lambda **_kw: None),
+        ),
+    )
+
+    plugin = make(
+        {
+            "enabled": True,
+            "dry_run": False,
+            "playlist_urls": "1001",
+            "give_up_days": 3,
+            "not_found_cooldown_days": 7,
+            "immediate_search": False,
+            "fnmusic_password": secret_pw,
+        }
+    )
+    plugin._resolved_settings = lambda: {
+        "downloader": "QB",
+        "save_path": str(tmp_path / "dl"),
+        "download_storage": "local",
+        "library_path": "",
+        "library_storage": "local",
+        "transfer_type": "link",
+        "follow_mp": {"downloader": False, "save_path": False, "library_path": False},
+        "error": "",
+    }
+    plugin.maintain_downloads = lambda: {"success": True}
+
+    plugin.save_data(
+        "download_errors",
+        {
+            "retire_ok": {"at": now - day, "reason": "下载器暂不可用"},
+            "cooled": {"at": now - day, "reason": "下载提交失败"},
+            "keep_other": {"at": now - day, "reason": "保留其他错误"},
+        },
+    )
+    plugin.save_data(
+        plugin.STATE_KEY,
+        {
+            "version": 2,
+            "tracks": {
+                "err_del": {
+                    "present": True,
+                    "status": "subscribed",
+                    "subscription_id": 101,
+                    "first_seen": now - 5 * day,
+                    "synced_at": now - 4 * day,
+                    "song": {"mid": "err_del", "source": "qqmusic", "source_id": "err_del", "title": "ErrDel", "artists": ["A"]},
+                },
+                "wash_sub": {
+                    "present": True,
+                    "status": "subscribed",
+                    "subscription_id": 102,
+                    "first_seen": now - 5 * day,
+                    "synced_at": now - 4 * day,
+                    "song": {"mid": "wash_sub", "source": "qqmusic", "source_id": "wash_sub", "title": "Wash", "artists": ["B"]},
+                },
+                "retire_ok": {
+                    "present": True,
+                    "status": "subscribed",
+                    "subscription_id": 103,
+                    "first_seen": now - 5 * day,
+                    "synced_at": now - 4 * day,
+                    "song": {"mid": "retire_ok", "source": "qqmusic", "source_id": "retire_ok", "title": "RetireOk", "artists": ["C"]},
+                },
+                "cooled": {
+                    "present": True,
+                    "status": "not_found",
+                    "first_seen": now - 15 * day,
+                    "not_found_at": now - 10 * day,
+                    "attempts": 2,
+                    "song": {"mid": "cooled", "source": "qqmusic", "source_id": "cooled", "title": "Cooled", "artists": ["D"]},
+                },
+            },
+        },
+    )
+    plugin._fetch_playlists = lambda _pids: (
+        {
+            "1001": {
+                "id": "1001",
+                "title": "FN",
+                "total": 5,
+                "songs": [
+                    {"mid": "err_del", "id": 1, "source": "qqmusic", "source_id": "err_del", "title": "ErrDel", "artists": ["A"]},
+                    {"mid": "wash_sub", "id": 2, "source": "qqmusic", "source_id": "wash_sub", "title": "Wash", "artists": ["B"]},
+                    {"mid": "retire_ok", "id": 3, "source": "qqmusic", "source_id": "retire_ok", "title": "RetireOk", "artists": ["C"]},
+                    {"mid": "cooled", "id": 4, "source": "qqmusic", "source_id": "cooled", "title": "Cooled", "artists": ["D"]},
+                    {"mid": "keep_other", "id": 5, "source": "qqmusic", "source_id": "keep_other", "title": "New", "artists": ["E"]},
+                ],
+            }
+        },
+        {},
+    )
+
+    res = plugin.sync()
+    assert res["success"] is True
+    assert res["retired"] == 1
+    assert res["reopened"] == 1
+    assert res["created"] == 2  # cooled + keep_other
+    assert deleted_sids == [103]
+    assert any("err_del" in w and "101" in w for w in warnings)
+    for w in warnings:
+        assert secret_pw not in w
+        assert secret_hash not in w
+
+    saved_state = plugin.get_data(plugin.STATE_KEY)
+    assert saved_state["tracks"]["err_del"]["status"] == "subscribed"
+    assert saved_state["tracks"]["wash_sub"]["status"] == "subscribed"
+    assert saved_state["tracks"]["retire_ok"]["status"] == "not_found"
+
+    dl_errors = plugin.get_data("download_errors") or {}
+    assert "retire_ok" not in dl_errors
+    assert "cooled" not in dl_errors
+    assert "keep_other" in dl_errors
+
+    # Manual retry_not_found also clears stale download_errors for reopened tracks
+    plugin.save_data("download_errors", {"retire_ok": {"at": now, "reason": "stale"}})
+    retry_res = plugin.retry_not_found()
+    assert retry_res["reopened"] == 1
+    assert "retire_ok" not in (plugin.get_data("download_errors") or {})
+
+
+def test_safety_and_symmetry_guards_dry_run_stop_secret_hash_event_dict_and_form(load_plugin, monkeypatch):
+    module, make = load_plugin
+    secret_pw = "HashGuardSecret!99"
+    secret_hash = hashlib.sha256(secret_pw.encode("utf-8")).hexdigest()
+
+    plugin = make(
+        {
+            "enabled": True,
+            "dry_run": True,
+            "playlist_urls": "1001",
+            "fnmusic_enabled": True,
+            "fnmusic_host": "http://127.0.0.1:5666",
+            "fnmusic_username": "alice",
+            "fnmusic_password": secret_pw,
+        }
+    )
+
+    # 1) _fnmusic_secrets includes sha256 password hash and client._password_hash
+    client = plugin._create_fnmusic_client()
+    secrets = plugin._fnmusic_secrets()
+    assert secret_pw in secrets
+    assert secret_hash in secrets
+    assert client._password_hash in secrets
+
+    # 2) dry_run + fnmusic_enabled checks _stop before marking/running _sync_fnmusic_state
+    fn_calls = []
+    plugin._sync_fnmusic_state = lambda **kw: fn_calls.append(kw) or {"success": True}
+    plugin._fetch_playlists = lambda _pids: (
+        {
+            "1001": {
+                "id": "1001",
+                "title": "FN",
+                "total": 1,
+                "songs": [{"mid": "qq1", "id": 1, "source": "qqmusic", "source_id": "qq1", "title": "Song", "artists": ["A"]}],
+            }
+        },
+        {},
+    )
+
+    def stop_during_index():
+        plugin._stop.set()
+        return {("song", "a"): "/music/song.flac"}
+
+    plugin._library_index = stop_during_index
+    dry_res = plugin.sync()
+    assert dry_res["success"] is True
+    assert dry_res["dry_run"] is True
+    assert fn_calls == []
+    assert "fnmusic" not in dry_res
+
+    # 3) _is_music_transfer_event handles dict-based mediainfo uniformly via _event_field
+    assert plugin._is_music_transfer_event(SimpleNamespace(event_data={"mediainfo": {"media_source": "qqmusic"}})) is True
+    assert plugin._is_music_transfer_event(SimpleNamespace(event_data={"mediainfo": {"type": "音乐"}})) is True
+    assert plugin._is_music_transfer_event(SimpleNamespace(event_data={"mediainfo": {"media_source": "tmdb", "type": "电影"}})) is False
+
+    # 4) get_form removes editable fnmusic_remove_missing switch while keeping internal default
+    form, defaults = plugin.get_form()
+    serialized_form = json.dumps(form, ensure_ascii=False)
+    assert "fnmusic_remove_missing" not in serialized_form
+    assert "只增不删" in serialized_form
+    assert defaults["fnmusic_remove_missing"] is False

@@ -131,9 +131,54 @@ def test_double_401_stops_after_single_relogin_and_redacts_secrets():
     with pytest.raises(fnmusic.FnMusicError) as exc_info:
         client.list_playlists()
     assert login_attempts == 2
+    assert client._token is None
     err = str(exc_info.value)
     assert secret_pw not in err
     assert secret_tok not in err
+
+
+def test_non_json_401_auto_relogins_and_double_401_clears_cached_token():
+    fnmusic = load_fnmusic()
+    login_count = 0
+    calls = 0
+
+    def relogin_transport(method, url, headers, body, timeout):
+        nonlocal login_count, calls
+        if url.endswith("/user/password-login"):
+            login_count += 1
+            return 200, {}, json.dumps({"code": 0, "data": {"userToken": f"tok-html-{login_count}"}})
+        calls += 1
+        if calls == 1:
+            assert headers.get("Cookie") == "music-token=tok-html-1"
+            return 401, {}, b"<html><body>401 Unauthorized</body></html>"
+        assert headers.get("Cookie") == "music-token=tok-html-2"
+        return 200, {}, json.dumps({"code": 0, "data": [{"guid": "pl-ok", "name": "FN"}]})
+
+    client = fnmusic.FnMusicClient("http://127.0.0.1:5666", "alice", "pw", transport=relogin_transport)
+    assert client.list_playlists() == [{"guid": "pl-ok", "name": "FN"}]
+    assert login_count == 2
+    assert calls == 2
+    assert client._token == "tok-html-2"
+
+    # Double non-JSON 401 and double JSON code=40100 must both clear client._token on failure
+    for mode in ("non_json", "api_code"):
+        attempts = 0
+        secret_tok = "tok-stale-double"
+
+        def fail_twice_transport(method, url, headers, body, timeout, *, _mode=mode):
+            nonlocal attempts
+            if url.endswith("/user/password-login"):
+                attempts += 1
+                return 200, {}, json.dumps({"code": 0, "data": {"userToken": f"{secret_tok}-{attempts}"}})
+            if _mode == "non_json":
+                return 401, {}, b"Unauthorized plain text"
+            return 200, {}, json.dumps({"code": 40100, "msg": "token expired"})
+
+        failing_client = fnmusic.FnMusicClient("http://127.0.0.1:5666", "alice", "pw", transport=fail_twice_transport)
+        with pytest.raises(fnmusic.FnMusicError):
+            failing_client.list_playlists()
+        assert attempts == 2
+        assert failing_client._token is None
 
 
 def test_client_endpoints_pagination_chunking_and_create_payload():
@@ -284,7 +329,7 @@ def test_match_fnmusic_track_prefers_path_suffix_then_title_artist_fallback():
     )
     assert fnmusic.match_fnmusic_track({"title": "珊瑚海", "artists": ["梁心颐", "周杰伦"]}, "", tracks) == "fn-bracket-multi"
 
-    # 5) 2-segment suffix and stem-only path fallback
+    # 5) 2-segment suffix and artist-verified stem-only fallback
     tracks.append(
         {
             "guid": "fn-2seg",
@@ -294,10 +339,62 @@ def test_match_fnmusic_track_prefers_path_suffix_then_title_artist_fallback():
         }
     )
     assert fnmusic.match_fnmusic_track({"title": "X", "artists": ["Y"]}, "/other/AlbumX/02 - TrackTwo.flac", tracks) == "fn-2seg"
-    assert fnmusic.match_fnmusic_track({"title": "X", "artists": ["Y"]}, "/elsewhere/02 - TrackTwo.m4a", tracks) == "fn-2seg"
+    assert fnmusic.match_fnmusic_track({"title": "X", "artists": ["Y"]}, "/elsewhere/02 - TrackTwo.m4a", tracks) is None
+    assert fnmusic.match_fnmusic_track({"title": "X", "artists": ["Unknown"]}, "/elsewhere/02 - TrackTwo.m4a", tracks) == "fn-2seg"
 
     # 6) Unmatched song returns None
     assert fnmusic.match_fnmusic_track({"title": "不存在的歌", "artists": ["无人"]}, "", tracks) is None
+
+
+def test_match_fnmusic_track_rejects_common_stem_across_artists_and_falls_back_to_singular_artist():
+    fnmusic = load_fnmusic()
+    tracks = [
+        {
+            "guid": "fn-intro-a",
+            "title": "Intro A",
+            "artists": [{"name": "Artist A"}],
+            "audioSpec": {"path": "/vol2/Artist A/Album A/01 - Intro.flac"},
+        },
+        {
+            "guid": "fn-intro-b",
+            "title": "Intro B",
+            "artists": [],
+            "artist": "Artist B",
+            "audioSpec": {"path": "/vol2/Artist B/Album B/01 - Intro.flac"},
+        },
+        {
+            "guid": "fn-meta-winner",
+            "title": "真正歌名",
+            "artists": [{"name": "周杰伦"}],
+            "audioSpec": {"path": "/vol2/周杰伦/某专辑/track_99.flac"},
+        },
+    ]
+
+    # Common stem from a different artist must NOT match (even with multiple or single stem hits)
+    assert fnmusic.match_fnmusic_track(
+        {"title": "Intro C", "artists": ["Artist C"]},
+        "/lib/Artist C/Album C/01 - Intro.flac",
+        tracks,
+    ) is None
+    assert fnmusic.match_fnmusic_track(
+        {"title": "Intro C", "artists": ["Artist C"]},
+        "/lib/Artist C/Album C/01 - Intro.flac",
+        [tracks[0]],
+    ) is None
+
+    # Metadata (title, artist) match must run before weak stem-only fallback
+    assert fnmusic.match_fnmusic_track(
+        {"title": "真正歌名", "artists": [], "artist": "周杰伦"},
+        "/lib/周杰伦/合集/01 - Intro.flac",
+        tracks,
+    ) == "fn-meta-winner"
+
+    # Empty artists=[] must not shadow singular artist on stem-only match either
+    assert fnmusic.match_fnmusic_track(
+        {"title": "Different Tag", "artists": [], "artist": "Artist B"},
+        "/lib/Artist B/Another Album/01 - Intro.flac",
+        tracks,
+    ) == "fn-intro-b"
 
 
 class FakeFnClient:

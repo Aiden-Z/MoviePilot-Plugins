@@ -265,3 +265,138 @@ def test_lifecycle_represents_not_found_cleanly():
     # Ensure rank includes not_found when registry references a retired track
     with_registry = lifecycle.song_lifecycle(state, registry, {}, [], file_exists=lambda *_: False)
     assert with_registry["states"]["mid1"]["status"] in ("not_found", "unknown")
+
+
+def test_retire_verifies_subscription_ownership_before_deleting():
+    retirement = load_retirement()
+    state = {
+        "identity_aliases": {"netease:99": "aliased_mid"},
+        "tracks": {
+            "album_sub": _track("album_sub", subscription_id=501, synced_at=NOW - 5 * DAY),
+            "wash_sub": _track("wash_sub", subscription_id=502, synced_at=NOW - 5 * DAY),
+            "other_sub": _track("other_sub", subscription_id=503, synced_at=NOW - 5 * DAY),
+            "owned_qq": _track("owned_qq", subscription_id=504, synced_at=NOW - 5 * DAY),
+            "aliased_mid": _track("aliased_mid", subscription_id=505, synced_at=NOW - 5 * DAY),
+        },
+    }
+    state["tracks"]["owned_qq"]["song"].update(source="qqmusic", source_id="owned_qq")
+    state["tracks"]["aliased_mid"]["song"].update(source="qqmusic", source_id="aliased_mid")
+
+    subs = {
+        501: SimpleNamespace(id=501, music_type="album", best_version=0, media_source="qqmusic", media_id="album_sub", last_search="2026-12-01"),
+        502: SimpleNamespace(id=502, music_type="recording", best_version=1, media_source="qqmusic", media_id="wash_sub", last_search="2026-12-01"),
+        503: {"id": 503, "music_type": "recording", "best_version": 0, "media_source": "netease", "media_id": "different", "last_search": "2026-12-01"},
+        504: SimpleNamespace(id=504, music_type="recording", best_version=0, media_source="qqmusic", media_id="owned_qq", last_search="2026-12-01"),
+        505: {"id": 505, "music_type": "recording", "best_version": 0, "media_source": "netease", "media_id": "99", "last_search": "2026-12-01"},
+    }
+    deleted_ids = []
+
+    res = retirement.retire_unfound_subscriptions(
+        state,
+        now=NOW,
+        give_up_days=3,
+        get_subscription=lambda sid: subs.get(sid),
+        delete_subscription=lambda sid: deleted_ids.append(sid),
+        has_active_download=lambda *_a: False,
+        in_library=lambda *_a: None,
+        save=lambda *_a: None,
+    )
+
+    assert res == {"retired": 2, "completed": 0, "active": 3}
+    assert deleted_ids == [504, 505]
+    assert state["tracks"]["album_sub"]["status"] == "subscribed"
+    assert state["tracks"]["wash_sub"]["status"] == "subscribed"
+    assert state["tracks"]["other_sub"]["status"] == "subscribed"
+    assert state["tracks"]["owned_qq"]["status"] == "not_found"
+    assert state["tracks"]["aliased_mid"]["status"] == "not_found"
+
+
+def test_retire_isolates_per_subscription_deletion_errors():
+    retirement = load_retirement()
+    state = {
+        "tracks": {
+            "mid_err": _track("mid_err", subscription_id=601, synced_at=NOW - 5 * DAY),
+            "mid_ok": _track("mid_ok", subscription_id=602, synced_at=NOW - 5 * DAY),
+        }
+    }
+    subs = {
+        601: SimpleNamespace(id=601, music_type="recording", best_version=0, media_source="qqmusic", media_id="mid_err", last_search="2026-12-01"),
+        602: SimpleNamespace(id=602, music_type="recording", best_version=0, media_source="qqmusic", media_id="mid_ok", last_search="2026-12-01"),
+    }
+    deleted_ids = []
+    errors = []
+
+    def delete_sub(sid):
+        if sid == 601:
+            raise RuntimeError("db delete failed")
+        deleted_ids.append(sid)
+
+    res = retirement.retire_unfound_subscriptions(
+        state,
+        now=NOW,
+        give_up_days=3,
+        get_subscription=lambda sid: subs.get(sid),
+        delete_subscription=delete_sub,
+        has_active_download=lambda *_a: False,
+        in_library=lambda *_a: None,
+        save=lambda *_a: None,
+        on_delete_error=lambda mid, sid, exc: errors.append((mid, sid, str(exc))),
+    )
+
+    assert res == {"retired": 1, "completed": 0, "active": 1}
+    assert deleted_ids == [602]
+    assert errors == [("mid_err", 601, "db delete failed")]
+    assert state["tracks"]["mid_err"]["status"] == "subscribed"
+    assert state["tracks"]["mid_err"]["subscription_id"] == 601
+    assert state["tracks"]["mid_ok"]["status"] == "not_found"
+
+
+def test_process_pending_reconcile_sets_synced_at_and_avoids_premature_retirement():
+    retirement = load_retirement()
+    state = {
+        "tracks": {
+            "reconciled": _track("reconciled", status="pending", subscription_id=None, first_seen=NOW - 10 * DAY, attempts=0),
+        }
+    }
+    created = core.process_pending(
+        state,
+        now=NOW,
+        limit=10,
+        existing={"reconciled": 701},
+        in_library=lambda _song: None,
+        subscribe=lambda _song: (999, ""),
+        save=lambda _s: None,
+    )
+    assert created == 0
+    assert state["tracks"]["reconciled"]["status"] == "subscribed"
+    assert state["tracks"]["reconciled"]["synced_at"] == NOW
+
+    res = retirement.retire_unfound_subscriptions(
+        state,
+        now=NOW + DAY,
+        give_up_days=3,
+        get_subscription=lambda sid: SimpleNamespace(id=sid, last_search="2026-12-01"),
+        delete_subscription=lambda sid: (_ for _ in ()).throw(AssertionError(f"Should not retire {sid}")),
+        has_active_download=lambda *_a: False,
+        in_library=lambda *_a: None,
+        save=lambda *_a: None,
+    )
+    assert res == {"retired": 0, "completed": 0, "active": 1}
+    assert state["tracks"]["reconciled"]["status"] == "subscribed"
+
+
+def test_lifecycle_not_found_precedes_stale_download_errors():
+    state = {
+        "tracks": {
+            "mid1": {
+                "present": True,
+                "status": "not_found",
+                "song": {"title": "Retired Track", "artists": ["Singer"]},
+            }
+        }
+    }
+    stale_errors = {"mid1": {"at": NOW, "reason": "下载提交失败"}}
+    result = lifecycle.song_lifecycle(state, {}, {}, [], file_exists=lambda *_: False, download_errors=stale_errors)
+    assert result["states"]["mid1"]["status"] == "not_found"
+    assert result["states"]["mid1"]["status_label"] == "未搜到已跳过"
+    assert result["counts"] == {"not_found": 1}

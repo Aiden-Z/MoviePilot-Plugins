@@ -294,9 +294,10 @@ export function createPage(Vue) {
           h('p', {class: 'qqm-rule'}, '保持单曲订阅 · 整专下载做种 · 仅歌单歌曲入库 · CUE 整轨跳过'),
           h('p', {class: 'qqm-rule'}, '优先检查已登记的下载缓存，音轨完整时直接交给 MP 单文件入库，不重复下载。'),
           h('p', {class: 'qqm-rule'}, data.value.unselected_cleanup_days ? `未入库歌曲保留 ${data.value.unselected_cleanup_days} 天，满足条件后清理` : '未入库歌曲保留：不自动清理'),
+          h('p', {class: 'qqm-rule'}, '飞牛音乐 FN 歌单同步严格采用只增不删策略，防止上游版权下架静默隐藏导致飞牛歌单误删。'),
         ])]);
       const fnmusicSyncedCount = () => data.value.fnmusic?.synced ?? data.value.overview?.fnmusic_synced ?? 0;
-      const notFoundCount = () => data.value.status_counts?.not_found ?? data.value.overview?.not_found ?? 0;
+      const notFoundCount = () => data.value.status_counts ? (data.value.status_counts.not_found ?? 0) : (data.value.overview?.not_found ?? 0);
       return () => h('main', {class: 'qqm-root'}, [header(),
         notice.value && h('div', {class: 'qqm-notice', role: 'status'}, [notice.value, button('关闭提示', () => {notice.value = '';}, {icon: 'close', iconOnly: true})]),
         error.value && h('div', {class: 'qqm-notice qqm-error', role: 'alert'}, [error.value, button('重试', load)]),
@@ -448,7 +449,7 @@ export function createConfig(Vue) {
           ]),
           field('fnmusic_playlist_name', '目标合并歌单名称', {placeholder: 'FN'}),
           toggle('fnmusic_auto_scan', '入库后自动触发飞牛曲库扫描', '通过防抖冷却控制扫库频率，便于新入库单曲快速加入歌单'),
-          toggle('fnmusic_remove_missing', '源歌单移除时移出飞牛曲目（不推荐）', '默认关闭（只增不删），防止上游版权下架静默隐藏导致飞牛歌单误删')]),
+          h('p', {class: 'qqm-rule'}, '飞牛音乐 FN 歌单同步严格采用只增不删策略：防止上游版权下架静默隐藏导致飞牛歌单误删；在飞牛音乐 App 中手动移出的曲目也不会重复补回。')]),
         h('section', {class: 'qqm-panel qqm-config-section'}, [title('下载与音乐目录', '以下三项可留空，使用 MP 设置中的默认值。'),
           field('downloader', '下载器', {placeholder: '跟随 MP 默认下载器'}),
           field('save_path', '下载目录', {placeholder: '跟随 MP 音乐下载目录'}),

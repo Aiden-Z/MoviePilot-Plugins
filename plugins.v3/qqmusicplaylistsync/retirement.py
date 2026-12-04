@@ -14,6 +14,58 @@ def _sub_field(sub, key: str, default=None):
     return getattr(sub, key, default)
 
 
+def _has_field(sub, key: str) -> bool:
+    """Return True when `sub` explicitly provides field/attribute `key`."""
+    if sub is None:
+        return False
+    if isinstance(sub, Mapping):
+        return key in sub
+    return hasattr(sub, key)
+
+
+def _norm_field_str(val) -> str:
+    if val is None:
+        return ""
+    return str(getattr(val, "value", val) or "")
+
+
+def _expected_identity(mid: str, item: dict) -> tuple[str, str]:
+    song = item.get("song") or {}
+    raw_mid = str(song.get("mid") or mid or "")
+    source = str(song.get("source") or ("netease" if raw_mid.startswith("netease:") else "qqmusic"))
+    default_id = raw_mid.split(":", 1)[1] if ":" in raw_mid else raw_mid
+    source_id = str(song.get("source_id") or default_id)
+    return source, source_id
+
+
+def _is_owned_subscription(state: dict, mid: str, item: dict, sub) -> bool:
+    """Verify subscription ownership when `sub` provides recording/source identity fields."""
+    if sub is None:
+        return False
+    if _has_field(sub, "music_type") and _sub_field(sub, "music_type") != "recording":
+        return False
+    if _has_field(sub, "best_version") and bool(_sub_field(sub, "best_version")):
+        return False
+    expected_source, expected_id = _expected_identity(mid, item)
+    has_source = _has_field(sub, "media_source")
+    has_id = _has_field(sub, "media_id")
+    if has_source and has_id:
+        sub_source = _norm_field_str(_sub_field(sub, "media_source"))
+        sub_id = _norm_field_str(_sub_field(sub, "media_id"))
+        if not sub_source or not sub_id:
+            return False
+        if sub_source == expected_source and sub_id == expected_id:
+            return True
+        aliases = state.get("identity_aliases") or {}
+        raw_key = sub_id if sub_source == "qqmusic" else f"{sub_source}:{sub_id}"
+        return sub_source in ("qqmusic", "netease") and aliases.get(raw_key, raw_key) == str(mid)
+    if has_source and _norm_field_str(_sub_field(sub, "media_source")) != expected_source:
+        return False
+    if has_id and _norm_field_str(_sub_field(sub, "media_id")) != expected_id:
+        return False
+    return True
+
+
 def compute_subscribe_budget(active_count: int, max_active: int, batch_limit: int) -> int:
     """Compute how many new subscriptions may be created in the current sync cycle."""
     active = max(0, int(active_count or 0))
@@ -35,6 +87,7 @@ def retire_unfound_subscriptions(
     has_active_download,
     in_library,
     save,
+    on_delete_error=None,
 ) -> dict:
     """Retire subscribed tracks that remain unfound past give_up_days without in-flight downloads."""
     retired = 0
@@ -68,10 +121,19 @@ def retire_unfound_subscriptions(
         if not _sub_field(sub, "last_search"):
             active += 1
             continue
+        if not _is_owned_subscription(state, mid, item, sub):
+            active += 1
+            continue
         if has_active_download and has_active_download(mid, item, sub):
             active += 1
             continue
-        delete_subscription(sid)
+        try:
+            delete_subscription(sid)
+        except Exception as exc:
+            if on_delete_error:
+                on_delete_error(mid, sid, exc)
+            active += 1
+            continue
         item.update(
             status="not_found",
             subscription_id=None,

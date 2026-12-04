@@ -224,8 +224,9 @@ class FnMusicClient:
                     payload = json.loads(text_body)
                 except ValueError as exc:
                     if int(status) >= 400:
-                        raise FnMusicError(self._redact(f"Feiniu Music HTTP {status} on {clean_path}")) from exc
-                    raise FnMusicError(self._redact(f"Feiniu Music invalid JSON from {clean_path}")) from exc
+                        payload = {"_raw": text_body}
+                    else:
+                        raise FnMusicError(self._redact(f"Feiniu Music invalid JSON from {clean_path}")) from exc
 
         return int(status), dict(resp_headers or {}), payload
 
@@ -268,13 +269,15 @@ class FnMusicClient:
             status, _, payload = self._send(method, path, params=params, data=data, with_token=True)
             code = payload.get("code") if isinstance(payload, dict) else None
             token_expired = status == 401 or code in (401, 40100, 40101)
-            if token_expired and attempt == 0:
+            if token_expired:
                 self._token = None
-                self.login()
-                continue
+                if attempt == 0:
+                    self.login()
+                    continue
             if status >= 400:
                 msg = payload.get("msg") or payload.get("message") or "" if isinstance(payload, dict) else ""
-                raise FnMusicError(self._redact(f"Feiniu Music HTTP {status} on {path}: {msg}".strip(": ")))
+                detail = f": {msg}" if msg else ""
+                raise FnMusicError(self._redact(f"Feiniu Music HTTP {status} on {path}{detail}"))
             if isinstance(payload, dict) and "code" in payload and code not in (0, 200, None):
                 msg = payload.get("msg") or payload.get("message") or ""
                 raise FnMusicError(self._redact(f"Feiniu Music API error on {path} (code={code}): {msg}"))
@@ -416,17 +419,18 @@ def _artist_keys(raw_artists: Any) -> set[str]:
 
 
 def _song_artist_keys(obj: dict) -> set[str]:
-    return _artist_keys(obj.get("artists") if obj.get("artists") is not None else obj.get("artist"))
+    return _artist_keys(obj.get("artists")) or _artist_keys(obj.get("artist"))
 
 
 def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict]) -> Optional[str]:
     """Match a local library song to a Feiniu Music track GUID.
 
     Priority:
-    1. Normalized path suffix (last 3 segments `artist/album/file`, then 2 segments `album/file`,
-       then normalized filename stem) to handle cross-mount path prefixes.
-    2. Normalized `(title, artist)` fallback using `core.text_key` (exact title first, then
-       bracket-stripped alias fallback).
+    1. Normalized path suffix (last 3 segments `artist/album/file`, then 2 segments `album/file`)
+       to handle cross-mount path prefixes.
+    2. Normalized `(title, artist)` metadata matching using `core.text_key` (exact title first,
+       then bracket-stripped alias fallback).
+    3. Normalized filename stem fallback (requires artist agreement when song artists are known).
     """
     candidates = [t for t in (tracks or []) if isinstance(t, dict) and t.get("guid")]
     if not candidates:
@@ -442,28 +446,10 @@ def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict]) -> Op
                     if len(trk_parts) >= depth and trk_parts[-depth:] == target_suffix:
                         return str(track["guid"])
 
-        lib_stem_key = text_key(PurePosixPath(lib_parts[-1]).stem)
-        if lib_stem_key:
-            stem_matches = []
-            for track in candidates:
-                trk_parts = _norm_path_parts(_track_path(track))
-                if trk_parts and text_key(PurePosixPath(trk_parts[-1]).stem) == lib_stem_key:
-                    stem_matches.append(track)
-            if len(stem_matches) == 1:
-                return str(stem_matches[0]["guid"])
-            if len(stem_matches) > 1:
-                song_artists = _song_artist_keys(song or {})
-                for track in stem_matches:
-                    if not song_artists or (_song_artist_keys(track) & song_artists):
-                        return str(track["guid"])
-                return str(stem_matches[0]["guid"])
-
     song_obj = song or {}
+    song_artists = _song_artist_keys(song_obj)
     song_title = str(song_obj.get("title") or "").strip()
     song_title_key = text_key(song_title)
-    if not song_title_key:
-        return None
-    song_artists = _song_artist_keys(song_obj)
 
     def _find_meta_match(title_fn: Callable[[str], str]) -> Optional[str]:
         target_title = title_fn(song_title)
@@ -492,11 +478,43 @@ def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict]) -> Op
                     break
         return best_guid
 
-    exact_match = _find_meta_match(text_key)
-    if exact_match:
-        return exact_match
+    if song_title_key:
+        exact_match = _find_meta_match(text_key)
+        if exact_match:
+            return exact_match
 
-    return _find_meta_match(lambda s: text_key(_BRACKET_RE.sub("", str(s or ""))))
+        alias_match = _find_meta_match(lambda s: text_key(_BRACKET_RE.sub("", str(s or ""))))
+        if alias_match:
+            return alias_match
+
+    if lib_parts:
+        lib_stem_key = text_key(PurePosixPath(lib_parts[-1]).stem)
+        if lib_stem_key:
+            stem_matches = []
+            for track in candidates:
+                trk_parts = _norm_path_parts(_track_path(track))
+                if trk_parts and text_key(PurePosixPath(trk_parts[-1]).stem) == lib_stem_key:
+                    stem_matches.append(track)
+            if stem_matches:
+                if song_artists:
+                    best_guid: Optional[str] = None
+                    best_score = 0
+                    for track in stem_matches:
+                        trk_artists = _song_artist_keys(track)
+                        if not trk_artists or not (song_artists & trk_artists):
+                            continue
+                        score = 2 if song_artists == trk_artists else 1
+                        if score > best_score:
+                            best_score = score
+                            best_guid = str(track["guid"])
+                            if score == 2:
+                                break
+                    if best_guid:
+                        return best_guid
+                elif len(stem_matches) == 1:
+                    return str(stem_matches[0]["guid"])
+
+    return None
 
 
 def _legacy_pushed_guids(state: dict, playlist_guid: str) -> set[str]:

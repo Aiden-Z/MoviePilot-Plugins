@@ -1,10 +1,12 @@
 """QQ、网易云公开歌单持续同步，下载仍由 MP 的原生音乐订阅负责。"""
 
 import fcntl
+import hashlib
 import json
 import os
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from dataclasses import replace
 from copy import deepcopy
@@ -89,7 +91,7 @@ def _event_field(obj, key, default=None):
     """Read a field from either a mapping or an attribute-based event object."""
     if obj is None:
         return default
-    if isinstance(obj, dict):
+    if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
 
@@ -270,6 +272,36 @@ class QQMusicPlaylistSync(_PluginBase):
             if len(errors) > 2000:
                 errors = dict(sorted(errors.items(), key=lambda pair: pair[1]["at"])[-2000:])
             self.save_data("download_errors", errors)
+
+    def _clear_download_errors(self, mids):
+        """清除已退场、已入库或重新排队单曲的陈旧下载提交错误。"""
+        targets = {str(mid) for mid in (mids or ()) if mid}
+        if not targets:
+            return
+        with self._guard_lock:
+            errors = self.get_data("download_errors") or {}
+            if not errors:
+                return
+            changed = False
+            for mid in targets:
+                if errors.pop(mid, None) is not None:
+                    changed = True
+            if changed:
+                self.save_data("download_errors", errors)
+
+    def _reopen_not_found(self, *, now, cooldown_days=0, force=False):
+        """重置符合条件的未搜到歌曲为待订阅，并清除遗留的下载提交错误。"""
+        tracks = self._state.get("tracks") or {}
+        candidates = [
+            mid for mid, item in tracks.items()
+            if item.get("status") == "not_found" and item.get("present") is not False
+        ]
+        reopened = reopen_not_found(self._state, now=now, cooldown_days=cooldown_days, force=force)
+        if reopened:
+            self._clear_download_errors(
+                mid for mid in candidates if tracks.get(mid, {}).get("status") == "pending"
+            )
+        return reopened
 
     def _download_options(self):
         """每次读取当前 MP 音乐订阅默认值，空字段不固化成安装时路径。"""
@@ -1063,6 +1095,10 @@ class QQMusicPlaylistSync(_PluginBase):
                     return True
             return False
 
+        def _on_delete_error(mid, sid, err):
+            msg = redact_secrets(err, self._fnmusic_secrets())[:200]
+            logger.warning(f"音乐订阅退役删除失败（mid={mid}, sid={sid}）：{msg}")
+
         res = retire_unfound_subscriptions(
             self._state,
             now=now,
@@ -1072,6 +1108,12 @@ class QQMusicPlaylistSync(_PluginBase):
             has_active_download=has_active_download,
             in_library=in_library,
             save=self._save,
+            on_delete_error=_on_delete_error,
+        )
+        tracks = self._state.get("tracks") or {}
+        self._clear_download_errors(
+            mid for mid, item in tracks.items()
+            if item.get("status") in ("not_found", "library")
         )
         self._state["last_retirement"] = {"at": now, **res}
         if res["retired"] or res["completed"]:
@@ -1081,14 +1123,23 @@ class QQMusicPlaylistSync(_PluginBase):
         return res
 
     def _fnmusic_secrets(self):
-        secrets = [self._config.get("fnmusic_password") or ""]
+        pwd = str(self._config.get("fnmusic_password") or "")
+        secrets = [pwd]
+        if pwd:
+            secrets.append(hashlib.sha256(pwd.encode("utf-8")).hexdigest())
         client = getattr(self, "_fnmusic_client", None)
         if client is not None:
+            client_pw = getattr(client, "password", None)
+            if client_pw:
+                secrets.append(str(client_pw))
+            pw_hash = getattr(client, "_password_hash", None)
+            if pw_hash:
+                secrets.append(str(pw_hash))
             tok = getattr(client, "_token", None)
             if tok:
                 secrets.append(tok)
             secrets.extend(getattr(client, "_known_tokens", []) or [])
-        return [s for s in secrets if s]
+        return [s for s in dict.fromkeys(secrets) if s]
 
     def _create_fnmusic_client(self):
         key = (
@@ -1171,7 +1222,7 @@ class QQMusicPlaylistSync(_PluginBase):
             except BlockingIOError:
                 return {"success": False, "message": "已有同步任务运行中"}
             self._state = self.get_data(self.STATE_KEY) or {"version": 1, "tracks": {}}
-            reopened = reopen_not_found(self._state, now=time.time(), cooldown_days=0, force=True)
+            reopened = self._reopen_not_found(now=time.time(), cooldown_days=0, force=True)
             self._save(self._state)
             return {"success": True, "reopened": reopened, **summary(self._state)}
 
@@ -1183,9 +1234,9 @@ class QQMusicPlaylistSync(_PluginBase):
         if transferinfo is not None and _event_field(transferinfo, "success", True) is False:
             return False
         media = _event_field(data, "mediainfo") or _event_field(data, "media_info")
-        if media is not None and str(getattr(media, "media_source", "") or "") in MUSIC_SOURCES:
+        if media is not None and str(_event_field(media, "media_source", "") or "") in MUSIC_SOURCES:
             return True
-        mtype = _event_field(data, "type") or _event_field(data, "mtype") or getattr(media, "type", None)
+        mtype = _event_field(data, "type") or _event_field(data, "mtype") or _event_field(media, "type", None)
         music_value = str(getattr(MediaType.MUSIC, "value", MediaType.MUSIC)).casefold()
         if mtype is not None:
             mtype_text = str(getattr(mtype, "value", mtype)).strip().casefold()
@@ -1269,20 +1320,21 @@ class QQMusicPlaylistSync(_PluginBase):
                 if not snapshots:
                     return {"success": False, **summary(self._state)}
                 if self._config.get("dry_run"):
-                    if self._config.get("fnmusic_enabled"):
+                    if self._config.get("fnmusic_enabled") and not self._stop.is_set():
                         library = self._library_index()
-                        self._mark_library_tracks(library)
-                        self._save(self._state)
-                        fnmusic_result = self._sync_fnmusic_state(now=now)
-                        self._save(self._state)
-                        return {
-                            "success": True,
-                            "dry_run": True,
-                            "created": 0,
-                            "fnmusic": fnmusic_result,
-                            "partial_success": bool(playlist_errors),
-                            **summary(self._state),
-                        }
+                        if not self._stop.is_set():
+                            self._mark_library_tracks(library)
+                            self._save(self._state)
+                            fnmusic_result = self._sync_fnmusic_state(now=now)
+                            self._save(self._state)
+                            return {
+                                "success": True,
+                                "dry_run": True,
+                                "created": 0,
+                                "fnmusic": fnmusic_result,
+                                "partial_success": bool(playlist_errors),
+                                **summary(self._state),
+                            }
                     return {"success": True, "dry_run": True, "partial_success": bool(playlist_errors), **summary(self._state)}
                 has_cache = bool(self.get_data("selected_downloads"))
                 needs_creation = any(
@@ -1304,7 +1356,7 @@ class QQMusicPlaylistSync(_PluginBase):
                 cooldown_days = int(self._config.get("not_found_cooldown_days") or 0)
                 reopened = 0
                 if cooldown_days > 0 and not self._stop.is_set():
-                    reopened = reopen_not_found(self._state, now=now, cooldown_days=cooldown_days, force=False)
+                    reopened = self._reopen_not_found(now=now, cooldown_days=cooldown_days, force=False)
                     if reopened:
                         self._save(self._state)
                         if not existing and not needs_creation and not has_cache:
@@ -1694,13 +1746,12 @@ class QQMusicPlaylistSync(_PluginBase):
             ("VTextField", "fnmusic_password", "飞牛音乐密码", {"type": "password", "autocomplete": "off"}),
             ("VTextField", "fnmusic_playlist_name", "飞牛音乐合并歌单名称", {"placeholder": "FN"}),
             ("VSwitch", "fnmusic_auto_scan", "入库后自动触发飞牛曲库扫描", {}),
-            ("VSwitch", "fnmusic_remove_missing", "从飞牛歌单移出缺失曲目（不推荐，默认只增不删）", {}),
         ]
         content = [{"component": "VCol", "props": {"cols": 12}, "content": [{"component": component,
                     "props": {"model": model, "label": label, **props}}]} for component, model, label, props in fields]
         content.append({"component": "VCol", "props": {"cols": 12}, "content": [{"component": "VAlert",
                         "props": {"type": "info", "variant": "tonal"},
-                        "text": "QQ 与网易云歌单分开填写，每行一个链接或 ID。新增歌曲保持单曲订阅并受在途上限保护；分轨专辑完整下载做种，仅歌单歌曲通过 MP 入库，并支持只增不删同步到飞牛音乐歌单。"}]})
+                        "text": "QQ 与网易云歌单分开填写，每行一个链接或 ID。新增歌曲保持单曲订阅并受在途上限保护；分轨专辑完整下载做种，仅歌单歌曲通过 MP 入库。飞牛音乐 FN 歌单同步严格采用只增不删策略，防止上游版权下架静默隐藏导致飞牛歌单误删。"}]})
         return [{"component": "VForm", "content": [{"component": "VRow", "content": content}]}], {
             "enabled": False, "dry_run": True, "playlist_urls": self._config.get("playlist_urls", ""), "interval": 60,
             "netease_playlist_urls": self._config.get("netease_playlist_urls", ""),

@@ -484,6 +484,7 @@ def process_pending(state, *, now, limit, existing, in_library, subscribe, save,
                 continue
             if mid in existing:
                 item.update(status="subscribed", subscription_id=existing[mid], error="", search_pending=True)
+                item.setdefault("synced_at", now)
                 save(state)
                 continue
             library_path = in_library(item["song"])
