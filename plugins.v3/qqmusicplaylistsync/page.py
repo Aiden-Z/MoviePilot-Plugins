@@ -47,6 +47,7 @@ def page_projection(state, overview, config, settings, registry, checks, adapter
         songs.append({"id": mid, "title": song.get("title", ""), "artists": list(song.get("artists", [])),
                       "album": song.get("album", ""), "subscription_status": item.get("status", "pending"),
                       "status": base_status, "playlist_ids": list(item.get("playlist_ids", [])),
+                      "fnmusic_synced": bool(item.get("fnmusic_synced")),
                       **(lifecycle or {}).get("states", {}).get(mid, {})})
     playlists = [{key: entry.get(key) for key in ("id", "title", "source", "cover_url", "total", "last_fetch", "last_error")}
                  for entry in overview.get("playlists", [])]
@@ -54,13 +55,36 @@ def page_projection(state, overview, config, settings, registry, checks, adapter
         for playlist in playlists:
             if playlist.get("cover_url"):
                 playlist["cover_url"] = image_url(playlist["cover_url"])
+    fn_state = state.get("fnmusic") if isinstance(state.get("fnmusic"), dict) else {}
+    fn_configured = bool(
+        str(config.get("fnmusic_host") or "").strip()
+        and str(config.get("fnmusic_username") or "").strip()
+        and str(config.get("fnmusic_password") or "")
+    )
+    sites = config.get("subscribe_sites")
     return {
         "success": True,
         "overview": {key: overview.get(key, 0) for key in
-                     ("tracked", "subscribed", "library", "pending", "failed", "last_sync", "last_fetch", "last_error")},
+                     ("tracked", "subscribed", "library", "pending", "failed", "not_found", "fnmusic_synced",
+                      "last_sync", "last_fetch", "last_error")},
         "enabled": bool(config.get("enabled")), "dry_run": bool(config.get("dry_run")),
         "interval_minutes": config.get("interval", 60), "immediate_search": bool(config.get("immediate_search")),
         "unselected_cleanup_days": config.get("unselected_cleanup_days", 0),
+        "max_active_subscriptions": config.get("max_active_subscriptions", 20),
+        "batch_limit": config.get("batch_limit", 10),
+        "subscribe_sites": list(sites) if isinstance(sites, (list, tuple)) else [],
+        "give_up_days": config.get("give_up_days", 3),
+        "not_found_cooldown_days": config.get("not_found_cooldown_days", 0),
+        "fnmusic": {
+            "enabled": bool(config.get("fnmusic_enabled")),
+            "configured": fn_configured,
+            "playlist_name": str(config.get("fnmusic_playlist_name") or "FN").strip() or "FN",
+            "auto_scan": bool(config.get("fnmusic_auto_scan", True)),
+            "remove_missing": bool(config.get("fnmusic_remove_missing", False)),
+            "last_sync": fn_state.get("last_sync_at"),
+            "last_error": str(fn_state.get("last_error") or ""),
+            "synced": overview.get("fnmusic_synced", 0),
+        },
         "adapter_error": adapter_error, "playlists": playlists, "songs": songs,
         "downloader_status": downloader_status or {},
         "status_counts": dict(Counter(song["status"] for song in songs)),

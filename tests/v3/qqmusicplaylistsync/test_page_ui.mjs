@@ -140,3 +140,119 @@ test('playlist covers use MP caching, fall back after load failure, and retry wh
   playlist.cover_url = '';
   assert.equal(image(),undefined);
 });
+
+test('v1.12.0 config parses guardrail and Feiniu Music settings cleanly', async () => {
+  const {createConfig, parseSubscribeSites} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  assert.deepEqual(parseSubscribeSites('2, 6, 13, 6'), [2, 6, 13]);
+  assert.deepEqual(parseSubscribeSites([4, '11', 0, -1]), [4, 11]);
+  const Vue = {defineComponent:value=>value, reactive:value=>value, ref:value=>({value}), onMounted:()=>{},
+    h:(type,props,children)=>({type,props,children})};
+  const emitted = [];
+  const tree = createConfig(Vue).setup({initialConfig:{
+    max_active_subscriptions: 0,
+    batch_limit: 5,
+    subscribe_sites: '2, 6, 13',
+    give_up_days: 3,
+    not_found_cooldown_days: 0,
+    fnmusic_enabled: true,
+    fnmusic_host: ' http://127.0.0.1:5666 ',
+    fnmusic_username: ' alice ',
+    fnmusic_password: 'secret-pw',
+    fnmusic_playlist_name: '',
+    fnmusic_auto_scan: true,
+    fnmusic_remove_missing: false,
+  }}, {emit:(...args)=>emitted.push(args)})();
+  const visit = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'button' && node.props?.['aria-label'] === '保存设置') node.props.onClick();
+    for (const child of [node.props, node.children].flat()) if (child && typeof child === 'object') visit(child);
+  };
+  visit(tree);
+  const saved = emitted.find(item => item[0] === 'save')[1];
+  assert.equal(saved.max_active_subscriptions, 0);
+  assert.equal(saved.batch_limit, 5);
+  assert.deepEqual(saved.subscribe_sites, [2, 6, 13]);
+  assert.equal(saved.give_up_days, 3);
+  assert.equal(saved.not_found_cooldown_days, 0);
+  assert.equal(saved.fnmusic_enabled, true);
+  assert.equal(saved.fnmusic_host, 'http://127.0.0.1:5666');
+  assert.equal(saved.fnmusic_username, 'alice');
+  assert.equal(saved.fnmusic_password, 'secret-pw');
+  assert.equal(saved.fnmusic_playlist_name, 'FN');
+  assert.equal(saved.fnmusic_remove_missing, false);
+
+  const invalidEvents = [];
+  const invalidTree = createConfig(Vue).setup({initialConfig:{give_up_days:-1}}, {emit:(...args)=>invalidEvents.push(args)})();
+  visit(invalidTree);
+  assert.equal(invalidEvents.find(item => item[0] === 'save'), undefined);
+});
+
+test('v1.12.0 page renders not_found, Feiniu Music sync counters, action buttons, and v1.12.0 footer', async () => {
+  const {createPage} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  let mountedCb;
+  const Vue = {
+    defineComponent:v=>v,
+    ref:v=>({value:v}),
+    computed:fn=>({get value(){return fn();}}),
+    watch:()=>{},
+    onMounted:cb=>{mountedCb=cb;},
+    onBeforeUnmount:()=>{},
+    h:(type,props,children)=>({type,props,children}),
+  };
+  const pageData = {
+    success: true,
+    enabled: true,
+    dry_run: false,
+    interval_minutes: 60,
+    unselected_cleanup_days: 0,
+    max_active_subscriptions: 20,
+    batch_limit: 10,
+    subscribe_sites: [2, 6],
+    give_up_days: 3,
+    not_found_cooldown_days: 0,
+    fnmusic: {enabled: true, configured: true, playlist_name: 'FN', synced: 5, last_sync: 1700000000, last_error: ''},
+    overview: {tracked: 2, library: 1, not_found: 1, fnmusic_synced: 5, last_sync: 1700000000, last_error: ''},
+    playlists: [],
+    songs: [
+      {id: '1', title: 'Track 1', artists: ['A'], album: 'Al', status: 'library', fnmusic_synced: true, playlist_ids: []},
+      {id: '2', title: 'Track 2', artists: ['B'], album: 'Al', status: 'not_found', status_label: '未搜到已跳过', playlist_ids: []},
+    ],
+    downloads: [],
+    checks: [],
+    status_counts: {library: 1, not_found: 1},
+    settings: {downloader: 'QB', save_path: '/dl', library_path: '/lib', transfer_type: 'link', follow_mp: {}},
+    downloader_status: {available: true, type: 'qbittorrent'},
+  };
+  const posts = [];
+  const api = {
+    get: async path => path.endsWith('page_data') ? pageData : {success: true, song_states: {}, downloads: []},
+    post: async path => { posts.push(path); return {success: true, added: 1, fnmusic_synced: 6, reopened: 1}; },
+  };
+  const render = createPage(Vue).setup({api, pluginId:'QQMusicPlaylistSync'}, {emit:()=>{}});
+  await mountedCb();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const tree = render();
+  const texts = [];
+  const buttons = {};
+  const visit = node => {
+    if (typeof node === 'string' || typeof node === 'number') { texts.push(String(node)); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'button' && node.props?.['aria-label']) buttons[node.props['aria-label']] = node;
+    for (const child of [node.children].flat()) visit(child);
+  };
+  visit(tree);
+  const fullText = texts.join(' | ');
+  assert.match(fullText, /飞牛歌单已同步 5/);
+  assert.match(fullText, /未搜到已跳过 1/);
+  assert.match(fullText, /飞牛已同步/);
+  assert.match(fullText, /v1\.12\.0/);
+  assert.equal(filterSongs(pageData.songs, '', '', 'not_found').length, 1);
+  assert.ok(buttons['同步飞牛歌单']);
+  assert.ok(buttons['重试未搜到']);
+  await buttons['同步飞牛歌单'].props.onClick();
+  await buttons['重试未搜到'].props.onClick();
+  assert.deepEqual(posts, [
+    'plugin/QQMusicPlaylistSync/page_sync_fnmusic',
+    'plugin/QQMusicPlaylistSync/page_retry_not_found',
+  ]);
+});
