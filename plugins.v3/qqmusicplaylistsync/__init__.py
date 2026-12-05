@@ -101,7 +101,7 @@ class QQMusicPlaylistSync(_PluginBase):
     plugin_name = "音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单，整专下载做种、仅歌单歌曲入库，支持搜索退场与飞牛音乐歌单同步。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "1.12.0"
+    plugin_version = "1.12.1"
     plugin_author = "Aiden-Z (Fork)"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "qqmusicplaylistsync_"

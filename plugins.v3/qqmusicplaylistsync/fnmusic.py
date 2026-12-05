@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import random
 import re
+import ssl
 import time
 import unicodedata
 import urllib.error
@@ -89,6 +91,42 @@ def redact_secrets(text: Any, secrets: Optional[list[str]] = None) -> str:
     return rendered
 
 
+def _is_private_or_local_host(url: str) -> bool:
+    """Return True for bare IP literals (including custom Docker bridge subnets) or local NAS hosts."""
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+class _PreserveMethodRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Preserve HTTP method, headers, and body across same-host HTTP->HTTPS redirects (e.g. fnOS 5666->5667)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code in (301, 302, 303, 307, 308):
+            orig = urlsplit(req.full_url)
+            dest = urlsplit(newurl)
+            if code in (307, 308) or (
+                orig.scheme == "http"
+                and dest.scheme == "https"
+                and (orig.hostname or "").lower() == (dest.hostname or "").lower()
+            ):
+                new_headers = {k: v for k, v in req.header_items() if k.lower() != "host"}
+                return urllib.request.Request(
+                    newurl,
+                    data=req.data,
+                    headers=new_headers,
+                    method=req.get_method(),
+                )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _default_transport(
     method: str,
     url: str,
@@ -97,8 +135,12 @@ def _default_transport(
     timeout: int,
 ) -> tuple[int, dict[str, str], bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    handlers: list[urllib.request.BaseHandler] = [_PreserveMethodRedirectHandler()]
+    if _is_private_or_local_host(url):
+        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    opener = urllib.request.build_opener(*handlers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return int(resp.status), dict(resp.headers or {}), resp.read()
     except urllib.error.HTTPError as exc:
         resp_body = b""

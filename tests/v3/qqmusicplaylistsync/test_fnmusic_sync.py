@@ -661,3 +661,35 @@ def test_sync_fnmusic_end_to_end_with_real_client_and_json_serializable_state():
     roundtrip = json.loads(json.dumps(state))
     assert roundtrip["fnmusic"]["pushed_guids"]["pl-e2e"] == ["g-1"]
     assert roundtrip["tracks"]["qq1"]["fnmusic_synced"] is True
+
+
+def test_private_host_detection_and_preserve_post_redirect():
+    fnmusic = load_fnmusic()
+    assert fnmusic._is_private_or_local_host("http://172.100.0.1:5666/music/api/v1/user/password-login") is True
+    assert fnmusic._is_private_or_local_host("https://192.168.100.31:5667/music/") is True
+    assert fnmusic._is_private_or_local_host("http://localhost:5666") is True
+    assert fnmusic._is_private_or_local_host("https://nas.local:5667") is True
+    assert fnmusic._is_private_or_local_host("https://music.example.com/music/") is False
+
+    import urllib.request
+
+    handler = fnmusic._PreserveMethodRedirectHandler()
+    orig_req = urllib.request.Request(
+        "http://172.100.0.1:5666/music/api/v1/user/password-login",
+        data=b'{"username":"u"}',
+        headers={"Content-Type": "application/json", "authx": "nonce=1&timestamp=2&sign=abc"},
+        method="POST",
+    )
+    redirected = handler.redirect_request(
+        orig_req,
+        None,
+        302,
+        "Found",
+        {},
+        "https://172.100.0.1:5667/music/api/v1/user/password-login",
+    )
+    assert redirected is not None
+    assert redirected.get_method() == "POST"
+    assert redirected.data == b'{"username":"u"}'
+    assert redirected.get_header("Authx") == "nonce=1&timestamp=2&sign=abc"
+    assert redirected.full_url == "https://172.100.0.1:5667/music/api/v1/user/password-login"

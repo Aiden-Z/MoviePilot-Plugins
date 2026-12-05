@@ -217,7 +217,7 @@ def _make_fake_fnmusic_transport(all_tracks, *, playlists=None, token="tok-fn-se
 
 def test_dry_run_with_fnmusic_enabled_creates_zero_subscriptions_and_syncs_library_to_fn(load_plugin, monkeypatch, tmp_path):
     module, make = load_plugin
-    assert module.QQMusicPlaylistSync.plugin_version == "1.12.0"
+    assert module.QQMusicPlaylistSync.plugin_version == "1.12.1"
 
     lib_dir = tmp_path / "library"
     track_dir = lib_dir / "周杰伦" / "叶惠美"

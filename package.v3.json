@@ -2,12 +2,13 @@
   "QQMusicPlaylistSync": {
     "name": "音乐歌单同步",
     "description": "持续同步 QQ 与网易云歌单，支持在途订阅节流、站点限定、未搜到自动退场、版权下架保护与飞牛音乐歌单只增不删同步。",
-    "version": "1.12.0",
+    "version": "1.12.1",
     "author": "Aiden-Z (Fork)",
     "level": 1,
     "system_version": ">=3.1.6,<4",
     "icon": "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png",
     "history": {
+      "v1.12.1": "修复飞牛开启强制 HTTPS 时内网 HTTP 302 跳转导致 POST 登录降级与局域网自签名证书校验失败的问题（公网域名仍保持严格 TLS 校验）。",
       "v1.12.0": "新增 PT 订阅节流保护（在途上限与每轮上限）、限定音乐站点、长期未搜到自动退役与手动/冷却重试；保护上游版权下架歌曲与本地已同步曲目；集成飞牛音乐（trim.music）原生合并歌单只增不删同步与入库后防抖自动同步。",
       "v1.11.0": "支持 Transmission 整专下载、歌单歌曲入库及缓存复用；补齐下载器连接检查、提交失败提示和实际做种时长核验，跨下载器共用源目录时保留文件。",
       "v1.10.1": "按精确源文件路径复核原生整理结果，兼容多个种子共用同一缓存目录；确认已入库后清除旧错误，避免重复整理。",
