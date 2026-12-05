@@ -107,7 +107,7 @@ class FnMusicPlaylistSync(_PluginBase):
     plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单：飞牛曲库直连对账只增不删进 FN 歌单，缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "2.0.0"
+    plugin_version = "2.0.1"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -221,23 +221,29 @@ class FnMusicPlaylistSync(_PluginBase):
         }]
 
     def get_media_source(self):
+        """向宿主声明 QQ 与网易云音乐来源。"""
         return [
-            {
-                "id": "qqmusic",
-                "name": "QQ音乐",
-                "media_types": [MediaType.MUSIC],
-                "capabilities": ["recognize"],
-            },
-            {
-                "id": "netease",
-                "name": "网易云音乐",
-                "media_types": [MediaType.MUSIC],
-                "capabilities": ["recognize"],
-            },
+            {"name": title, "media_source": source, "media_types": [MediaType.MUSIC.value]}
+            for source, title in ((self.SOURCE, "QQ音乐歌单"), ("netease", "网易云音乐歌单"))
         ]
 
     def get_module(self):
-        return {"recognize_media": self.recognize_media}
+        """提供宿主媒体识别与音乐识别模块入口。"""
+        return {
+            "recognize_media": self.recognize_media,
+            "async_recognize_media": self.async_recognize_media,
+            "recognize_music": self.recognize_music,
+            "async_recognize_music": self.async_recognize_music,
+        }
+
+    async def async_recognize_media(self, **kwargs):
+        return self.recognize_media(**kwargs)
+
+    def recognize_music(self, media_source, media_id, music_type=None, **kwargs):
+        return self.recognize_media(media_source=media_source, media_id=media_id, music_type=music_type)
+
+    async def async_recognize_music(self, media_source, media_id, music_type=None, **kwargs):
+        return self.recognize_music(media_source, media_id, music_type)
 
     def recognize_media(self, meta=None, mtype=None, media_source=None, media_id=None, music_type=None, **kwargs):
         """原生提供 QQ/网易云专辑元数据（兼容历史单曲记录查询）。"""
@@ -259,19 +265,31 @@ class FnMusicPlaylistSync(_PluginBase):
             )
             if not album:
                 return None
-            year = str(album["year"]) if album.get("year") else None
-            cover = album.get("cover_url") or None
+            raw_aid = sid_str.split(":", 1)[1] if ":" in sid_str else sid_str
+            cover = album.get("cover_url") or (
+                f"https://y.gtimg.cn/music/photo_new/T002R500x500M000{raw_aid}.jpg"
+                if source == "qqmusic" and raw_aid.isalnum()
+                else None
+            )
+            detail_link = (
+                f"https://music.163.com/album?id={raw_aid}"
+                if source == "netease" and raw_aid.isdigit()
+                else (f"https://y.qq.com/n/ryqq_v2/albumDetail/{raw_aid}" if source == "qqmusic" and raw_aid.isalnum() else None)
+            )
+            artists = list(album.get("artists") or ([album["artist"]] if album.get("artist") else []))
             return MusicInfo(
                 media_source=MediaSource(source),
                 media_id=sid_str,
                 music_type="album",
                 title=album["album"],
                 album=album["album"],
-                artists=list(album.get("artists") or ([album["artist"]] if album.get("artist") else [])),
-                album_artist=album.get("artist") or None,
-                year=year,
-                image=cover,
-                poster=cover,
+                artists=artists,
+                album_artist=album.get("artist") or (artists[0] if artists else None),
+                year=album.get("year"),
+                cover_url=cover,
+                title_aliases=[album["album"]],
+                artist_aliases=artists,
+                detail_link=detail_link,
             )
 
         # Backward-compatible fallback for historical recording entries
@@ -280,22 +298,31 @@ class FnMusicPlaylistSync(_PluginBase):
         if not item:
             return None
         song = item["song"]
-        year = str(song["year"]) if song.get("year") else None
-        cover = song.get("cover_url") or None
+        album_mid = song.get("album_mid", "")
+        cover = song.get("cover_url") if source == "netease" else (
+            f"https://y.gtimg.cn/music/photo_new/T002R500x500M000{album_mid}.jpg" if album_mid.isalnum() else None
+        )
+        artists = list(song.get("artists") or [])
         return MusicInfo(
             media_source=MediaSource(source),
             media_id=sid_str,
             music_type="recording",
             title=song["title"],
-            artists=list(song.get("artists") or []),
+            artists=artists,
             album=song.get("album") or None,
-            album_artist=(song.get("artists") or [None])[0],
-            year=year,
+            album_artist=artists[0] if artists else None,
+            year=song.get("year"),
             release_date=song.get("release_date") or None,
             duration=song.get("duration") or None,
             track_number=song.get("track_number") or None,
-            image=cover,
-            poster=cover,
+            cover_url=cover,
+            title_aliases=[song["title"]],
+            artist_aliases=artists,
+            detail_link=(
+                f"https://music.163.com/song?id={sid_str}"
+                if source == "netease"
+                else f"https://y.qq.com/n/ryqq_v2/songDetail/{sid_str}"
+            ),
         )
 
     def stop_service(self):

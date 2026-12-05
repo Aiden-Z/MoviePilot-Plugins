@@ -81,7 +81,7 @@ def _load_v2_plugin(monkeypatch, tmp_path):
             return None
 
     class _MediaType:
-        MUSIC = "音乐"
+        MUSIC = SimpleNamespace(value="音乐")
 
     class _EventType:
         TransferComplete = "transfer.complete"
@@ -198,12 +198,15 @@ class _FakeFnClient:
 
 def test_v2_metadata_zero_monkeypatch_and_legacy_give_up_days_migration(monkeypatch, tmp_path):
     module, _, events = _load_v2_plugin(monkeypatch, tmp_path)
-    assert module.FnMusicPlaylistSync.plugin_version == "2.0.0"
+    assert module.FnMusicPlaylistSync.plugin_version == "2.0.1"
     assert events.registered == [("transfer.complete", "on_transfer_complete")]
 
     plugin = module.FnMusicPlaylistSync()
     plugin.init_plugin({"enabled": True, "playlist_urls": "123", "give_up_days": 2})
     assert plugin._config["give_up_hours"] == 48
+    sources = plugin.get_media_source()
+    assert {s["media_source"] for s in sources} == {"qqmusic", "netease"}
+    assert set(plugin.get_module().keys()) == {"recognize_media", "async_recognize_media", "recognize_music", "async_recognize_music"}
     plugin.stop_service()
 
 
