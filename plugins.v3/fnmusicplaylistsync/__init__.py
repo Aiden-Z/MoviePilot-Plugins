@@ -96,15 +96,15 @@ def _event_field(obj, key, default=None):
     return getattr(obj, key, default)
 
 
-class QQMusicPlaylistSync(_PluginBase):
+class FnMusicPlaylistSync(_PluginBase):
     """同步公开歌单并通过原生单曲订阅安全下载所需音轨。"""
-    plugin_name = "音乐歌单同步"
+    plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单，整专下载做种、仅歌单歌曲入库，支持搜索退场与飞牛音乐歌单同步。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "1.12.1"
-    plugin_author = "Aiden-Z (Fork)"
+    plugin_version = "1.0.0"
+    plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
-    plugin_config_prefix = "qqmusicplaylistsync_"
+    plugin_config_prefix = "fnmusicplaylistsync_"
     plugin_order = 70
     auth_level = 1
 
@@ -607,7 +607,7 @@ class QQMusicPlaylistSync(_PluginBase):
         if not self.get_state():
             return []
         return [{
-            "id": "QQMusicPlaylistSync",
+            "id": "FnMusicPlaylistSync",
             "name": "音乐歌单同步",
             "trigger": "interval",
             "func": self.sync,
@@ -866,7 +866,7 @@ class QQMusicPlaylistSync(_PluginBase):
             title=song["title"], year=str(song.get("year") or ""), mtype=MediaType.MUSIC,
             media_source=MediaSource(song.get("source", self.SOURCE)), media_id=song.get("source_id", song["mid"]), music_type="recording",
             username=self.plugin_name, message=False, exist_ok=True,
-            source="QQMusicPlaylistSync:" + ",".join(self._state["tracks"][song["mid"]].get("playlist_ids", [])),
+            source="FnMusicPlaylistSync:" + ",".join(self._state["tracks"][song["mid"]].get("playlist_ids", [])),
             downloader=self._config["downloader"] or None, save_path=self._config["save_path"] or None,
             sites=sites or None,
             audio_quality="hires|lossless", best_version=0,

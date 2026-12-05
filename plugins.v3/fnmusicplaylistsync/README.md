@@ -1,10 +1,10 @@
 # 音乐歌单同步
 
-<img src="https://raw.githubusercontent.com/DzAvril/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png" width="96" alt="音乐歌单同步图标">
+<img src="https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png" width="96" alt="音乐歌单同步图标">
 
 MoviePilot V3 插件，持续同步多个 **QQ 音乐、网易云音乐公开歌单**。为新增歌曲创建原生单曲订阅并立即发起搜索，下载与整理仍由 MP 完成。
 
-当前版本 **1.12.0**，支持 MoviePilot **3.1.6**、**qBittorrent 与 Transmission**。沿用插件 ID `QQMusicPlaylistSync`，旧版配置、订阅、账本和选曲记录可继续使用。
+当前版本 **1.12.0**，支持 MoviePilot **3.1.6**、**qBittorrent 与 Transmission**。沿用插件 ID `FnMusicPlaylistSync`，旧版配置、订阅、账本和选曲记录可继续使用。
 
 ## 功能
 
@@ -77,17 +77,17 @@ MoviePilot V3 插件，持续同步多个 **QQ 音乐、网易云音乐公开歌
 按[官方 V3 开发指南](https://github.com/jxxghp/MoviePilot-Plugins/blob/main/docs/Plugin_Development.md)与[发布指南](https://github.com/jxxghp/MoviePilot-Plugins/blob/main/docs/Repository_Guide.md)组织源码、元数据、图标和测试。
 
 ```sh
-python -m compileall -q plugins.v3/qqmusicplaylistsync
+python -m compileall -q plugins.v3/fnmusicplaylistsync
 python .github/scripts/check_plugin_versions.py package.v3.json
-python -m pytest -q tests/v3/qqmusicplaylistsync
-npm --prefix plugins.v3/qqmusicplaylistsync run check
-npm --prefix plugins.v3/qqmusicplaylistsync run build
-node --test tests/v3/qqmusicplaylistsync/test_page_ui.mjs
+python -m pytest -q tests/v3/fnmusicplaylistsync
+npm --prefix plugins.v3/fnmusicplaylistsync run check
+npm --prefix plugins.v3/fnmusicplaylistsync run build
+node --test tests/v3/fnmusicplaylistsync/test_page_ui.mjs
 git diff --check
 ```
 
 前端采用直接编写的 Vue 渲染函数 ESM，无 TypeScript/SFC 编译步骤。`frontend/` 为可维护源码，`build` 先校验模块语法再生成 `dist/assets/`，Vue 由 MP 联邦共享运行时提供，无前端第三方构建依赖。
 
-Python 与页面验证覆盖完整读取、配置默认值、跨平台身份、增量去重、失败隔离、即时搜索、QB/TR 文件映射、连接预检、提交失败提示、状态联动、目录缓存和保守历史清理。纯模块测试使用 `app.plugins.qqmusicplaylistsync.*` 生产模块身份，方法契约隔离宿主运行时，不访问真实账号、数据库或下载器。
+Python 与页面验证覆盖完整读取、配置默认值、跨平台身份、增量去重、失败隔离、即时搜索、QB/TR 文件映射、连接预检、提交失败提示、状态联动、目录缓存和保守历史清理。纯模块测试使用 `app.plugins.fnmusicplaylistsync.*` 生产模块身份，方法契约隔离宿主运行时，不访问真实账号、数据库或下载器。
 
 网易云读取方式参考“歌单同步工具”的完整成员读取策略，使用官方元数据接口和有界超时，不读取参考插件的登录配置。图标由内置 imagegen 生成，原图随插件分发；界面通过 MP 原生图片缓存入口加载图标。

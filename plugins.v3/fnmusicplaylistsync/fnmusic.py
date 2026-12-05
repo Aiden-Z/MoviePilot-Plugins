@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover - standalone module loading fallback
 AUTHX_SALT = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
 AUTHX_API_KEY = "6D5602D4-A342-4799-A0F0-BB795E7167D0"
 API_PREFIX = "/music/api/v1"
-DEFAULT_DEVICE_ID = "moviepilot-qqmusicplaylistsync"
+DEFAULT_DEVICE_ID = "moviepilot-fnmusicplaylistsync"
 DEFAULT_PAGE_SIZE = 200
 MAX_ADD_BATCH_SIZE = 50
 DEFAULT_SCAN_COOLDOWN_SECONDS = 60.0

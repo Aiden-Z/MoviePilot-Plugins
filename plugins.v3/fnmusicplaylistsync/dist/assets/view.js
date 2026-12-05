@@ -1,5 +1,5 @@
 // Use the same authenticated image-cache endpoint as MoviePilot plugin cards.
-const PLUGIN_ICON = `/api/v1/system/img/1?imgurl=${encodeURIComponent('https://raw.githubusercontent.com/DzAvril/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png')}&cache=true`;
+const PLUGIN_ICON = `/api/v1/system/img/1?imgurl=${encodeURIComponent('https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png')}&cache=true`;
 
 const STATUSES = {searching: '待搜索', downloading: '下载中', downloaded: '待入库', library: '已入库',
   pending: '待订阅', failed: '等待重试', not_found: '未搜到已跳过', download_failed: '下载提交失败', transfer_failed: '整理失败', unknown: '状态待确认'};
