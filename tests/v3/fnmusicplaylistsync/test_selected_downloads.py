@@ -96,10 +96,6 @@ class QB:
         self.calls.append(('add', kwargs['is_paused']))
         self.add_kwargs = dict(kwargs)
         assert kwargs['is_paused'] and kwargs['content_layout'] == 'Original'
-        # Simulate qBittorrent Auto-TMM redirecting save_path when a category is passed.
-        if kwargs.get('category'):
-            self.row['save_path'] = '/sata/Download/AutoCategory/' + str(kwargs['category'])
-            self.row['content_path'] = self.row['save_path'] + '/album'
         self.exists = True
         return True, ['a'*40]
 
@@ -214,7 +210,7 @@ def test_new_task_is_added_paused_selected_read_back_recorded_then_resumed(monke
     qb,data,hist,result,_ = submission(monkeypatch)
     assert result == ('a'*40, None)
     assert qb.calls[0] == ('add',True)
-    assert qb.add_kwargs['category'] is None
+    assert qb.add_kwargs['category'] == '音乐'
     assert qb.add_kwargs['ignore_category_check'] is False
     assert qb.calls.index('native-history') < qb.calls.index('resume')
     assert hist[0].file_list == [FILES[0], FILES[2]]
