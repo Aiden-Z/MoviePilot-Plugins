@@ -101,7 +101,7 @@ class FnMusicPlaylistSync(_PluginBase):
     plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单，整专下载做种、仅歌单歌曲入库，支持搜索退场与飞牛音乐歌单同步。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "1.0.1"
+    plugin_version = "1.0.2"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -398,9 +398,11 @@ class FnMusicPlaylistSync(_PluginBase):
                     governance.mark_started()
                 if not existing:
                     tag = str(getattr(settings, "TORRENT_TAG", "") or "")
+                    # 禁用 qB 自动分类重定向，确保任务严格落在已核验的 normalized_dir，
+                    # 避免单曲默认分类（如“未分类”）触发 auto_tmm 将保存路径改写到其它目录。
                     server.add_torrent(content=prepared.torrent_content, download_dir=normalized_dir,
                                        is_paused=True, tag=[t for t in (tag, "QQ歌单选曲") if t],
-                                       cookie=prepared.torrent.site_cookie, category=prepared.media.category,
+                                       cookie=prepared.torrent.site_cookie, category=None,
                                        ignore_category_check=False, content_layout="Original")
                 paused = ensure_paused(server, torrent_hash)
                 if Path(paused.get("save_path") or "") != Path(normalized_dir):
