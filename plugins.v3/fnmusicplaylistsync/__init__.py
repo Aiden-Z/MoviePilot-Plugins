@@ -101,7 +101,7 @@ class FnMusicPlaylistSync(_PluginBase):
     plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单，整专下载做种、仅歌单歌曲入库，支持搜索退场与飞牛音乐歌单同步。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -337,7 +337,7 @@ class FnMusicPlaylistSync(_PluginBase):
                 "error": error or ("MP 尚未配置匹配的音乐库目录" if not library else "")}
 
     def _submit_selected(self, owner, *, prepared, context, episodes, channel, source, downloader,
-                         userid, username, label, custom_words, governance):
+                         userid, username, label, custom_words, governance, **_extra):
         """在原生副作用边界内选曲；原生结算仍负责下载记录、通知和订阅完成。"""
         from app.application.torrent.download import TorrentHelper
         from app.sdk.config import settings

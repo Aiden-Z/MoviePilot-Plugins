@@ -2,12 +2,13 @@
   "FnMusicPlaylistSync": {
     "name": "飞牛音乐歌单同步",
     "description": "持续同步 QQ 与网易云歌单，支持在途订阅节流、站点限定、未搜到自动退场、版权下架保护与飞牛音乐原生歌单只增不删同步。",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "author": "Aiden-Z",
     "level": 1,
     "system_version": ">=3.1.6,<4",
     "icon": "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png",
     "history": {
+      "v1.0.1": "修复 MoviePilot v3.3.0 下载提交接口新增 user_specified/task_hashes 参数导致选曲下载报 TypeError 的兼容性问题。",
       "v1.0.0": "独立插件 ID（FnMusicPlaylistSync）首发：支持 QQ/网易云双歌单去重同步、在途订阅节流与音乐站点限定、长期未搜到自动退场、上游版权下架保护、飞牛音乐（trim.music）原生合并歌单只增不删同步与内网强制 HTTPS 自签名证书兼容。"
     }
   }
