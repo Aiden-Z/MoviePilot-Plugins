@@ -107,7 +107,7 @@ class FnMusicPlaylistSync(_PluginBase):
     plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单：飞牛曲库直连对账只增不删进 FN 歌单，缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "2.0.1"
+    plugin_version = "2.0.2"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -277,6 +277,10 @@ class FnMusicPlaylistSync(_PluginBase):
                 else (f"https://y.qq.com/n/ryqq_v2/albumDetail/{raw_aid}" if source == "qqmusic" and raw_aid.isalnum() else None)
             )
             artists = list(album.get("artists") or ([album["artist"]] if album.get("artist") else []))
+            total_tracks = max(
+                1,
+                int(album.get("total_tracks") or len(album.get("track_mids") or []) or 1),
+            )
             return MusicInfo(
                 media_source=MediaSource(source),
                 media_id=sid_str,
@@ -286,6 +290,7 @@ class FnMusicPlaylistSync(_PluginBase):
                 artists=artists,
                 album_artist=album.get("artist") or (artists[0] if artists else None),
                 year=album.get("year"),
+                total_tracks=total_tracks,
                 cover_url=cover,
                 title_aliases=[album["album"]],
                 artist_aliases=artists,

@@ -198,7 +198,7 @@ class _FakeFnClient:
 
 def test_v2_metadata_zero_monkeypatch_and_legacy_give_up_days_migration(monkeypatch, tmp_path):
     module, _, events = _load_v2_plugin(monkeypatch, tmp_path)
-    assert module.FnMusicPlaylistSync.plugin_version == "2.0.1"
+    assert module.FnMusicPlaylistSync.plugin_version == "2.0.2"
     assert events.registered == [("transfer.complete", "on_transfer_complete")]
 
     plugin = module.FnMusicPlaylistSync()
@@ -261,7 +261,7 @@ def test_v2_end_to_end_direct_feiniu_reconcile_native_album_sub_and_fault_isolat
     # Verify recognize_media resolves native Album metadata cleanly
     mz_sub = next(s for s in sub_state["active"].values() if s.name == "迷藏")
     media = plugin.recognize_media(media_source=mz_sub.media_source, media_id=mz_sub.media_id, music_type="album")
-    assert media is not None and media.music_type == "album" and media.album == "迷藏" and media.album_artist == "梁博"
+    assert media is not None and media.music_type == "album" and media.album == "迷藏" and media.album_artist == "梁博" and media.total_tracks == 2
 
     # Sync 2: Upstream QQ playlist fetch COMPLETELY FAILS, while Feiniu now indexes 融化 & 日落大道!
     # Fault-isolated sync MUST still reconcile Feiniu Music, add both to FN, AND auto-complete 迷藏 album subscription!
