@@ -17,9 +17,9 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlencode, urlsplit
 
 try:
-    from .core import text_key
+    from .core import artist_keys, text_key
 except ImportError:  # pragma: no cover - standalone module loading fallback
-    from core import text_key  # type: ignore
+    from core import artist_keys, text_key  # type: ignore
 
 
 AUTHX_SALT = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
@@ -441,72 +441,63 @@ def _track_path(track: dict) -> str:
 
 
 def _artist_keys(raw_artists: Any) -> set[str]:
-    if raw_artists is None:
-        return set()
-    items = raw_artists if isinstance(raw_artists, (list, tuple)) else [raw_artists]
-    keys: set[str] = set()
-    for entry in items:
-        name = entry.get("name") if isinstance(entry, dict) else entry
-        name_str = str(name or "").strip()
-        if not name_str:
-            continue
-        full_key = text_key(name_str)
-        if full_key:
-            keys.add(full_key)
-        for part in _ARTIST_SPLIT_RE.split(name_str):
-            part_key = text_key(part)
-            if part_key:
-                keys.add(part_key)
-    return keys
+    return artist_keys(raw_artists)
 
 
 def _song_artist_keys(obj: dict) -> set[str]:
     return _artist_keys(obj.get("artists")) or _artist_keys(obj.get("artist"))
 
 
-def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict]) -> Optional[str]:
-    """Match a local library song to a Feiniu Music track GUID.
+def _title_alias_key(title: str) -> str:
+    return text_key(_BRACKET_RE.sub("", str(title or "")))
 
-    Priority:
-    1. Normalized path suffix (last 3 segments `artist/album/file`, then 2 segments `album/file`)
-       to handle cross-mount path prefixes.
-    2. Normalized `(title, artist)` metadata matching using `core.text_key` (exact title first,
-       then bracket-stripped alias fallback).
-    3. Normalized filename stem fallback (requires artist agreement when song artists are known).
-    """
-    candidates = [t for t in (tracks or []) if isinstance(t, dict) and t.get("guid")]
-    if not candidates:
-        return None
 
-    lib_parts = _norm_path_parts(library_path)
-    if lib_parts:
-        for depth in (3, 2):
-            if len(lib_parts) >= depth:
-                target_suffix = lib_parts[-depth:]
-                for track in candidates:
-                    trk_parts = _norm_path_parts(_track_path(track))
-                    if len(trk_parts) >= depth and trk_parts[-depth:] == target_suffix:
-                        return str(track["guid"])
+class FeiniuTrackIndex:
+    """O(N+M) pre-indexed view of Feiniu Music tracks for fast matching across 10,000+ songs."""
 
-    song_obj = song or {}
-    song_artists = _song_artist_keys(song_obj)
-    song_title = str(song_obj.get("title") or "").strip()
-    song_title_key = text_key(song_title)
+    def __init__(self, tracks: list[dict]) -> None:
+        self.by_guid: dict[str, dict] = {}
+        self.by_path3: dict[tuple[str, ...], str] = {}
+        self.by_path2: dict[tuple[str, ...], str] = {}
+        self.by_exact_title: dict[str, list[tuple[str, set[str]]]] = {}
+        self.by_alias_title: dict[str, list[tuple[str, set[str]]]] = {}
+        self.by_stem: dict[str, list[tuple[str, set[str]]]] = {}
 
-    def _find_meta_match(title_fn: Callable[[str], str]) -> Optional[str]:
-        target_title = title_fn(song_title)
-        if not target_title:
-            return None
+        for track in tracks or []:
+            if not isinstance(track, dict) or not track.get("guid"):
+                continue
+            guid = str(track["guid"])
+            self.by_guid[guid] = track
+            trk_artists = _song_artist_keys(track)
+            raw_path = _track_path(track)
+            parts = _norm_path_parts(raw_path)
+            if len(parts) >= 3:
+                self.by_path3.setdefault(tuple(parts[-3:]), guid)
+            if len(parts) >= 2:
+                self.by_path2.setdefault(tuple(parts[-2:]), guid)
+            if parts:
+                stem_key = text_key(PurePosixPath(parts[-1]).stem)
+                if stem_key:
+                    self.by_stem.setdefault(stem_key, []).append((guid, trk_artists))
+            raw_title = str(track.get("title") or "")
+            exact_key = text_key(raw_title)
+            if exact_key:
+                self.by_exact_title.setdefault(exact_key, []).append((guid, trk_artists))
+            alias_key = _title_alias_key(raw_title)
+            if alias_key:
+                self.by_alias_title.setdefault(alias_key, []).append((guid, trk_artists))
+
+    def track_path(self, guid: str) -> str:
+        track = self.by_guid.get(guid)
+        return _track_path(track) if track else ""
+
+    @staticmethod
+    def _pick_best_artist(entries: list[tuple[str, set[str]]], song_artists: set[str]) -> Optional[str]:
         best_guid: Optional[str] = None
         best_score = -1
-        for track in candidates:
-            trk_title_key = title_fn(str(track.get("title") or ""))
-            if trk_title_key != target_title:
-                continue
-            trk_artists = _song_artist_keys(track)
+        for guid, trk_artists in entries:
             if song_artists and trk_artists:
-                overlap = len(song_artists & trk_artists)
-                if overlap == 0:
+                if not (song_artists & trk_artists):
                     continue
                 score = 2 if song_artists == trk_artists else 1
             elif not song_artists and not trk_artists:
@@ -515,48 +506,62 @@ def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict]) -> Op
                 continue
             if score > best_score:
                 best_score = score
-                best_guid = str(track["guid"])
+                best_guid = guid
                 if score == 2:
                     break
         return best_guid
 
-    if song_title_key:
-        exact_match = _find_meta_match(text_key)
-        if exact_match:
-            return exact_match
+    def match(self, song: dict, library_path: str = "") -> Optional[str]:
+        if not self.by_guid:
+            return None
 
-        alias_match = _find_meta_match(lambda s: text_key(_BRACKET_RE.sub("", str(s or ""))))
-        if alias_match:
-            return alias_match
+        lib_parts = _norm_path_parts(library_path)
+        if lib_parts:
+            if len(lib_parts) >= 3:
+                hit = self.by_path3.get(tuple(lib_parts[-3:]))
+                if hit:
+                    return hit
+            if len(lib_parts) >= 2:
+                hit = self.by_path2.get(tuple(lib_parts[-2:]))
+                if hit:
+                    return hit
 
-    if lib_parts:
-        lib_stem_key = text_key(PurePosixPath(lib_parts[-1]).stem)
-        if lib_stem_key:
-            stem_matches = []
-            for track in candidates:
-                trk_parts = _norm_path_parts(_track_path(track))
-                if trk_parts and text_key(PurePosixPath(trk_parts[-1]).stem) == lib_stem_key:
-                    stem_matches.append(track)
-            if stem_matches:
-                if song_artists:
-                    best_guid: Optional[str] = None
-                    best_score = 0
-                    for track in stem_matches:
-                        trk_artists = _song_artist_keys(track)
-                        if not trk_artists or not (song_artists & trk_artists):
-                            continue
-                        score = 2 if song_artists == trk_artists else 1
-                        if score > best_score:
-                            best_score = score
-                            best_guid = str(track["guid"])
-                            if score == 2:
-                                break
-                    if best_guid:
-                        return best_guid
-                elif len(stem_matches) == 1:
-                    return str(stem_matches[0]["guid"])
+        song_obj = song or {}
+        song_artists = _song_artist_keys(song_obj)
+        song_title = str(song_obj.get("title") or "").strip()
+        exact_key = text_key(song_title)
+        if exact_key:
+            entries = self.by_exact_title.get(exact_key)
+            if entries:
+                hit = self._pick_best_artist(entries, song_artists)
+                if hit:
+                    return hit
+            alias_key = _title_alias_key(song_title)
+            if alias_key:
+                alias_entries = self.by_alias_title.get(alias_key)
+                if alias_entries:
+                    hit = self._pick_best_artist(alias_entries, song_artists)
+                    if hit:
+                        return hit
 
-    return None
+        if lib_parts:
+            lib_stem_key = text_key(PurePosixPath(lib_parts[-1]).stem)
+            if lib_stem_key:
+                stem_entries = self.by_stem.get(lib_stem_key) or []
+                if stem_entries:
+                    if song_artists:
+                        hit = self._pick_best_artist(stem_entries, song_artists)
+                        if hit:
+                            return hit
+                    elif len(stem_entries) == 1:
+                        return stem_entries[0][0]
+        return None
+
+
+def match_fnmusic_track(song: dict, library_path: str, tracks: list[dict] | FeiniuTrackIndex) -> Optional[str]:
+    """Match a song to a Feiniu Music track GUID using path suffix, simplified title+artist, or stem."""
+    index = tracks if isinstance(tracks, FeiniuTrackIndex) else FeiniuTrackIndex(tracks)
+    return index.match(song, library_path)
 
 
 def _legacy_pushed_guids(state: dict, playlist_guid: str) -> set[str]:
@@ -593,12 +598,13 @@ def sync_fnmusic_playlist(
     remove_missing: bool = False,
     now: Optional[float] = None,
     scan_cooldown_seconds: float = DEFAULT_SCAN_COOLDOWN_SECONDS,
+    direct_reconcile: bool = True,
 ) -> dict:
-    """Sync local `library` tracks from QQ & NetEase into a single Feiniu Music playlist.
+    """Reconcile QQ & NetEase desired tracks directly against Feiniu Music's library into one playlist.
 
-    Defaults to add-only (`remove_missing=False`) and records `pushed_guids` so both
-    upstream copyright vanishings (`present=False`) and manual removals inside Feiniu Music
-    are never undone.
+    In v2.0.0 (`direct_reconcile=True`), ANY track present in Feiniu Music's library is matched
+    directly (regardless of whether MoviePilot or manual scraping imported it), marked `library`
+    in the ledger, and added add-only to `playlist_name` while respecting `pushed_guids` manual removals.
     """
     sync_now = float(now if now is not None else time.time())
     target_name = str(playlist_name or "FN").strip() or "FN"
@@ -607,6 +613,7 @@ def sync_fnmusic_playlist(
     pushed_map = fn_state.setdefault("pushed_guids", {})
 
     try:
+        scan_triggered = False
         if auto_scan:
             last_scan = fn_state.get("last_scan_at")
             cooldown = max(0.0, float(scan_cooldown_seconds or 0.0))
@@ -616,6 +623,7 @@ def sync_fnmusic_playlist(
                 else:
                     client.scan_all()
                 fn_state["last_scan_at"] = sync_now
+                scan_triggered = True
 
         playlists = client.list_playlists()
         matched_pl = next(
@@ -635,24 +643,45 @@ def sync_fnmusic_playlist(
         remote_tracks = client.list_playlist_tracks(playlist_guid)
         remote_guids = {str(t["guid"]) for t in remote_tracks if isinstance(t, dict) and t.get("guid")}
         all_tracks = client.list_all_tracks()
+        track_index = FeiniuTrackIndex(all_tracks)
 
         pushed_list = pushed_map.setdefault(playlist_guid, [])
         already_pushed = {str(g) for g in pushed_list if g} | _legacy_pushed_guids(state, playlist_guid)
 
         matched = 0
         unmatched = 0
+        discovered = 0
         skipped = 0
         to_add: list[str] = []
         pending_marks: list[tuple[dict, str]] = []
 
         for item in (state.get("tracks") or {}).values():
-            if not isinstance(item, dict) or item.get("status") != "library":
+            if not isinstance(item, dict):
                 continue
-            guid = match_fnmusic_track(item.get("song") or {}, str(item.get("library_path") or ""), all_tracks)
+            is_library = item.get("status") == "library"
+            is_present = bool(item.get("present"))
+            if not direct_reconcile and not is_library:
+                continue
+            if direct_reconcile and not (is_present or is_library):
+                continue
+
+            guid = track_index.match(item.get("song") or {}, str(item.get("library_path") or ""))
             if not guid:
-                unmatched += 1
+                if is_library:
+                    unmatched += 1
                 continue
+
             matched += 1
+            if not is_library:
+                item["status"] = "library"
+                item["error"] = ""
+                item["subscription_id"] = None
+                discovered += 1
+            if not item.get("library_path"):
+                fn_path = track_index.track_path(guid)
+                if fn_path:
+                    item["library_path"] = fn_path
+
             if guid in remote_guids:
                 item["fnmusic_synced"] = True
                 item["fnmusic_track_guid"] = guid
@@ -682,10 +711,11 @@ def sync_fnmusic_playlist(
                     already_pushed.add(guid)
             added = len(to_add)
 
-        # Add-only by design: even if remove_missing is checked, never remove copyright-vanished tracks.
+        # Add-only by design: never remove copyright-vanished or manually removed tracks.
         _ = remove_missing
         fn_state["last_sync_at"] = sync_now
         fn_state["last_error"] = ""
+        fn_state["total_library_tracks"] = len(all_tracks)
         return {
             "success": True,
             "playlist_guid": playlist_guid,
@@ -693,8 +723,11 @@ def sync_fnmusic_playlist(
             "added": added,
             "removed": 0,
             "matched": matched,
+            "discovered": discovered,
             "unmatched": unmatched,
             "skipped": skipped,
+            "scan_triggered": scan_triggered,
+            "total_fnmusic_tracks": len(all_tracks),
             "error": "",
         }
     except Exception as exc:
@@ -706,5 +739,7 @@ def sync_fnmusic_playlist(
             "added": 0,
             "removed": 0,
             "matched": 0,
+            "discovered": 0,
             "unmatched": 0,
+            "scan_triggered": False,
         }

@@ -1,8 +1,8 @@
 // Use the same authenticated image-cache endpoint as MoviePilot plugin cards.
 const PLUGIN_ICON = `/api/v1/system/img/1?imgurl=${encodeURIComponent('https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png')}&cache=true`;
 
-const STATUSES = {searching: '待搜索', downloading: '下载中', downloaded: '待入库', library: '已入库',
-  pending: '待订阅', failed: '等待重试', not_found: '未搜到已跳过', download_failed: '下载提交失败', transfer_failed: '整理失败', unknown: '状态待确认'};
+const STATUSES = {searching: '专辑订阅中', library: '已入库',
+  pending: '待订阅', failed: '等待重试', not_found: '未搜到已跳过'};
 const PATHS = {
   music: 'M9 18V5l12-2v13M9 8l12-2M9 18c0 1.7-1.8 3-4 3s-4-1.3-4-3 1.8-3 4-3 4 1.3 4 3Zm12-2c0 1.7-1.8 3-4 3s-4-1.3-4-3 1.8-3 4-3 4 1.3 4 3Z',
   refresh: 'M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-2L20 8M4 16l2.4 3A7 7 0 0 0 18 17',
@@ -161,7 +161,7 @@ export function createPage(Vue) {
         notice.value = '';
         try {
           const response = unwrap(await props.api.post(endpoint('page_sync')));
-          notice.value = response?.success ? `同步完成，新增 ${response.created || 0} 个订阅，从下载缓存入库 ${response.cache_imported || 0} 首。` :
+          notice.value = response?.success ? `同步完成，新增 ${response.created || 0} 张专辑订阅，飞牛歌单新增 ${response.fnmusic?.added || 0} 首。` :
             response?.message || response?.last_error || '本轮同步未完成，请查看同步状态。';
           await load();
         } catch {notice.value = '同步请求未完成，请稍后刷新查看结果。';}
@@ -185,8 +185,8 @@ export function createPage(Vue) {
         notice.value = '';
         try {
           const response = unwrap(await props.api.post(endpoint('page_retry_not_found')));
-          notice.value = response?.success ? `已重置 ${response.reopened || 0} 首未搜到歌曲为待订阅，将在下次同步重新搜索。` :
-            response?.message || '重置未搜到歌曲未完成，请稍后重试。';
+          notice.value = response?.success ? `已重置 ${response.reopened || 0} 张未搜到专辑为待订阅，将在下次同步重新搜索。` :
+            response?.message || '重置未搜到专辑未完成，请稍后重试。';
           await load();
         } catch {notice.value = '重置未搜到歌曲请求未完成，请稍后重试。';}
         finally {retryingNotFound.value = false;}
@@ -276,25 +276,18 @@ export function createPage(Vue) {
             h('div', {class: 'qqm-setting-row'}, [h('span', label), h('code', data.value.settings[key] || '未配置'),
               badge(data.value.settings.follow_mp?.[key] ? '跟随 MP' : '插件配置')])),
           data.value.settings.error && h('p', {class: 'qqm-error-text'}, data.value.settings.error),
-          h('div', {class: 'qqm-setting-row'}, [h('span', '下载器支持状态'),
-            h('code', data.value.downloader_status?.type || '未识别'),
-            badge(data.value.downloader_status?.available ? '连接正常' : '需要检查', data.value.downloader_status?.available ? 'green' : 'warn')]),
-          h('div', {class: 'qqm-setting-row'}, [h('span', '缓存入库方式'),
-            h('code', ({link:'硬链接',copy:'复制'})[data.value.settings.transfer_type] || '请使用硬链接或复制'), badge('跟随 MP')]),
-          h('div', {class: 'qqm-setting-row'}, [h('span', '订阅节流保护'),
-            h('code', `在途上限 ${data.value.max_active_subscriptions ?? 20} · 每轮最多 ${data.value.batch_limit ?? 10}`),
+          h('div', {class: 'qqm-setting-row'}, [h('span', '专辑订阅节流'),
+            h('code', `在途上限 ${data.value.max_active_subscriptions ?? 40} 张 · 每轮最多 ${data.value.batch_limit ?? 20} 张`),
             badge(data.value.subscribe_sites?.length ? `站点 ${data.value.subscribe_sites.join(', ')}` : '跟随 MP 站点')]),
           h('div', {class: 'qqm-setting-row'}, [h('span', '未搜到退场'),
-            h('code', data.value.give_up_days ? `超过 ${data.value.give_up_days} 天无资源跳过` : '自动退场已关闭'),
+            h('code', data.value.give_up_hours ? `超过 ${data.value.give_up_hours} 小时无资源跳过` : '自动退场已关闭'),
             badge(data.value.not_found_cooldown_days ? `${data.value.not_found_cooldown_days} 天复查` : '手动重试')]),
           h('div', {class: 'qqm-setting-row'}, [h('span', '飞牛歌单同步'),
             h('code', `${data.value.fnmusic?.playlist_name || 'FN'} · 已同步 ${data.value.fnmusic?.synced ?? data.value.overview?.fnmusic_synced ?? 0} 首`),
             badge(data.value.fnmusic?.enabled ? (data.value.fnmusic?.configured ? '已启用' : '待配置凭据') : '未启用',
               data.value.fnmusic?.enabled ? (data.value.fnmusic?.configured ? 'green' : 'warn') : 'muted')]),
-          h('p', {class: 'qqm-rule'}, '保持单曲订阅 · 整专下载做种 · 仅歌单歌曲入库 · CUE 整轨跳过'),
-          h('p', {class: 'qqm-rule'}, '优先检查已登记的下载缓存，音轨完整时直接交给 MP 单文件入库，不重复下载。'),
-          h('p', {class: 'qqm-rule'}, data.value.unselected_cleanup_days ? `未入库歌曲保留 ${data.value.unselected_cleanup_days} 天，满足条件后清理` : '未入库歌曲保留：不自动清理'),
-          h('p', {class: 'qqm-rule'}, '飞牛音乐 FN 歌单同步严格采用只增不删策略，防止上游版权下架静默隐藏导致飞牛歌单误删。'),
+          h('p', {class: 'qqm-rule'}, '按专辑聚合原生订阅 · 全走 MoviePilot 原生整专搜索、qB 自动分类与硬链刮削 · 零侵入补丁'),
+          h('p', {class: 'qqm-rule'}, '飞牛音乐 FN 歌单直连曲库对账（支持简繁与双语歌手匹配），严格采用只增不删策略，防止上游版权下架或误删。'),
         ])]);
       const fnmusicSyncedCount = () => data.value.fnmusic?.synced ?? data.value.overview?.fnmusic_synced ?? 0;
       const notFoundCount = () => data.value.status_counts ? (data.value.status_counts.not_found ?? 0) : (data.value.overview?.not_found ?? 0);
@@ -310,9 +303,9 @@ export function createPage(Vue) {
           data.value.status_warning && h('div', {class: 'qqm-notice qqm-error', role: 'status'}, data.value.status_warning),
           h('div', {class: 'qqm-stats'}, [
             ['歌单歌曲', data.value.overview.tracked, '跨歌单自动去重', '', 'music', 'purple'],
-            ['待搜索', data.value.status_counts.searching, '等待匹配可用资源', 'searching', 'search', 'purple'],
-            ['下载中', data.value.status_counts.downloading, '跟随歌曲音轨实际进度', 'downloading', 'download', 'purple'],
-            ['已入库', data.value.status_counts.library, '已确认音乐库文件', 'library', 'folder', 'green'],
+            ['专辑订阅中', data.value.status_counts.searching, '原生整专搜索下载中', 'searching', 'search', 'purple'],
+            ['聚合专辑数', data.value.overview.albums?.total || 0, `在途 ${data.value.overview.albums?.subscribed || 0} · 待排期 ${data.value.overview.albums?.pending || 0}`, 'pending', 'download', 'purple'],
+            ['已入库', data.value.status_counts.library, '飞牛曲库直连确认', 'library', 'folder', 'green'],
           ].map(([label, value, note, filter, glyph, tone]) => h('button', {type: 'button', class: `qqm-stat qqm-stat-${tone}`, onClick: () => selectStatus(filter)}, [
             h('div', {class: 'qqm-stat-top'}, [h('span', {}, label), icon(glyph)]), h('strong', {}, value || 0), h('p', {}, note)]))),
           h('div', {class: 'qqm-panel qqm-fn-bar'}, [
@@ -341,18 +334,8 @@ export function createPage(Vue) {
                   p.last_error ? h('p', {class: 'qqm-error-text'}, '读取失败，保留上次结果') : h('span', {class: 'qqm-playlist-status'}, [icon('check'), p.last_fetch ? '同步正常' : '等待同步'])]),
                 button('查看歌曲', () => {playlist.value = p.id; selectStatus('');}, {icon: 'arrow', iconOnly: true})])) :
               [h('div', {class: 'qqm-empty qqm-panel'}, [h('p', {}, '还没有添加歌单'), button('添加音乐歌单', () => emit('switch'), {primary: true})])])]),
-          h('section', {}, [title('最近音乐下载', '专辑完整下载做种，只有歌单歌曲进入音乐库。', data.value.downloads.length > 2 ?
-            button(allDownloads.value ? '收起任务' : `查看全部 ${data.value.downloads.length} 个任务`, () => {allDownloads.value = !allDownloads.value;}) : null),
-            h('div', {class: 'qqm-downloads', 'aria-busy': refreshingDownloads.value}, data.value.downloads.length ?
-              (allDownloads.value ? data.value.downloads : data.value.downloads.slice(0, 2)).map(downloadCard) :
-              [h('div', {class: 'qqm-panel qqm-quiet-empty'}, [icon('download'), h('div', {}, [h('strong', {}, '等待匹配可用资源'), h('p', {}, '匹配到可选曲的资源后，下载任务会显示在这里。')])])])]),
           songTable(), settings(),
-          h('details', {class: 'qqm-panel qqm-fold'}, [h('summary', {}, [h('span', {}, '最近资源检查'), badge(`${data.value.checks.length} 条`), icon('arrow')]),
-            h('div', {class: 'qqm-checks'}, data.value.checks.length ? data.value.checks.map(check => h('article', {}, [
-              badge(check.allowed ? '可选曲' : '已跳过', check.allowed ? 'green' : 'muted'),
-              h('div', {}, [h('strong', {}, check.title), h('p', {}, check.reason)]), h('time', {}, time(check.at)),
-            ])) : h('p', {class: 'qqm-muted'}, '暂无检查记录'))]),
-          h('footer', {class: 'qqm-footer'}, [h('span', {}, '音乐歌单同步'), h('span', {}, 'v1.12.0')]),
+          h('footer', {class: 'qqm-footer'}, [h('span', {}, '飞牛音乐歌单同步'), h('span', {}, 'v2.0.0')]),
         ]),
       ]);
     },
@@ -365,11 +348,13 @@ export function createConfig(Vue) {
   return defineComponent({
     name: 'QQMusicConfig', props: {initialConfig: Object}, emits: ['save', 'close', 'switch', 'layout'],
     setup(props, {emit}) {
+      const initGiveUpHours = props.initialConfig?.give_up_hours ??
+        (props.initialConfig?.give_up_days !== undefined ? Number(props.initialConfig.give_up_days) * 24 : 12);
       const config = reactive({enabled: false, dry_run: true, playlist_urls: '', netease_playlist_urls: '', interval: 60, subscribe_workers: 4,
-        immediate_search: true, max_active_subscriptions: 20, batch_limit: 10, subscribe_sites: [], give_up_days: 3, not_found_cooldown_days: 0,
-        downloader: '', save_path: '', library_path: '', unselected_cleanup_days: 0,
+        immediate_search: true, max_active_subscriptions: 40, batch_limit: 20, subscribe_sites: [], give_up_hours: initGiveUpHours, not_found_cooldown_days: 0,
+        downloader: '', save_path: '', library_path: '',
         fnmusic_enabled: false, fnmusic_host: '', fnmusic_username: '', fnmusic_password: '', fnmusic_playlist_name: 'FN',
-        fnmusic_auto_scan: true, fnmusic_remove_missing: false, ...props.initialConfig});
+        fnmusic_auto_scan: true, fnmusic_remove_missing: false, ...props.initialConfig, give_up_hours: initGiveUpHours});
       const sitesText = ref(Array.isArray(config.subscribe_sites) ? config.subscribe_sites.join(', ') : String(config.subscribe_sites || ''));
       const error = ref('');
       onMounted(() => emit('layout', {maxWidth: '800px'}));
@@ -379,31 +364,26 @@ export function createConfig(Vue) {
         ...attrs, onInput: e => {config[key] = e.target.value;}})]);
       const save = () => {
         const interval = Number(config.interval), workers = Number(config.subscribe_workers);
-        const cleanupDays = Number(config.unselected_cleanup_days);
         const maxActive = Number(config.max_active_subscriptions), batchLimit = Number(config.batch_limit);
-        const giveUpDays = Number(config.give_up_days), cooldownDays = Number(config.not_found_cooldown_days);
+        const giveUpHours = Number(config.give_up_hours), cooldownDays = Number(config.not_found_cooldown_days);
         if (!Number.isInteger(interval) || interval < 1 || interval > 1440 || !Number.isInteger(workers) || workers < 1 || workers > 8) {
           error.value = '同步间隔需为 1–1440 分钟，同时创建订阅数需为 1–8 的整数。'; return;
         }
-        if (!Number.isInteger(cleanupDays) || cleanupDays < 0 || cleanupDays > 3650) {
-          error.value = '未入库歌曲保留天数需为 0–3650 的整数，0 表示不自动清理。'; return;
-        }
         if (!Number.isInteger(maxActive) || maxActive < 0 || maxActive > 1000 || !Number.isInteger(batchLimit) || batchLimit < 0 || batchLimit > 1000) {
-          error.value = '在途订阅上限与每轮最多新增需为 0–1000 的整数，0 表示不限制。'; return;
+          error.value = '在途专辑订阅上限与每轮最多新增需为 0–1000 的整数，0 表示不限制。'; return;
         }
-        if (!Number.isInteger(giveUpDays) || giveUpDays < 0 || giveUpDays > 365 || !Number.isInteger(cooldownDays) || cooldownDays < 0 || cooldownDays > 3650) {
-          error.value = '未搜到退场天数需为 0–365 的整数，冷却复查天数需为 0–3650 的整数。'; return;
+        if (!Number.isInteger(giveUpHours) || giveUpHours < 0 || giveUpHours > 8760 || !Number.isInteger(cooldownDays) || cooldownDays < 0 || cooldownDays > 3650) {
+          error.value = '未搜到退场小时数需为 0–8760 的整数，冷却复查天数需为 0–3650 的整数。'; return;
         }
         error.value = '';
         emit('save', {
           ...config,
           interval,
           subscribe_workers: workers,
-          unselected_cleanup_days: cleanupDays,
           max_active_subscriptions: maxActive,
           batch_limit: batchLimit,
           subscribe_sites: parseSubscribeSites(sitesText.value),
-          give_up_days: giveUpDays,
+          give_up_hours: giveUpHours,
           not_found_cooldown_days: cooldownDays,
           fnmusic_host: String(config.fnmusic_host || '').trim(),
           fnmusic_username: String(config.fnmusic_username || '').trim(),
@@ -427,40 +407,34 @@ export function createConfig(Vue) {
           h('div', {class: 'qqm-form-grid'}, [field('interval', '同步间隔（分钟）', {type: 'number', min: 1, max: 1440}),
             field('subscribe_workers', '同时创建订阅数', {type: 'number', min: 1, max: 8})]),
           toggle('immediate_search', '建好订阅立即搜索下载', '发现新歌曲后进入 MP 手动搜索队列')]),
-        h('section', {class: 'qqm-panel qqm-config-section'}, [title('订阅节流与退场保护', '分批创建订阅、限定有音乐资源的站点，并自动退场长期无资源的单曲。'),
+        h('section', {class: 'qqm-panel qqm-config-section'}, [title('专辑订阅节流与退场保护', '按专辑聚合原生订阅，限定音乐站点，搜完无果按小时快速退场腾出配额。'),
           h('div', {class: 'qqm-form-grid'}, [
-            field('max_active_subscriptions', '在途订阅上限（0 = 不限）', {type: 'number', min: 0, max: 1000}),
-            field('batch_limit', '每轮最多新增（0 = 不限）', {type: 'number', min: 0, max: 1000}),
+            field('max_active_subscriptions', '在途专辑订阅上限（0 = 不限）', {type: 'number', min: 0, max: 1000}),
+            field('batch_limit', '每轮最多新增专辑（0 = 不限）', {type: 'number', min: 0, max: 1000}),
           ]),
           h('label', {class: 'qqm-field'}, [h('span', '限定订阅站点 ID（逗号分隔，留空跟随 MP）'),
             h('input', {'aria-label': '限定订阅站点 ID', value: sitesText.value, placeholder: '2, 6, 13, 4, 11, 9, 1',
               onInput: e => {sitesText.value = e.target.value;}})]),
           h('div', {class: 'qqm-form-grid'}, [
-            field('give_up_days', '未搜到自动退场天数（0 = 不退场）', {type: 'number', min: 0, max: 365}),
+            field('give_up_hours', '未搜到自动退场小时数（0 = 不退场）', {type: 'number', min: 0, max: 8760}),
             field('not_found_cooldown_days', '未搜到冷却复查天数（0 = 手动重试）', {type: 'number', min: 0, max: 3650}),
           ]),
-          h('p', {class: 'qqm-rule'}, '在途订阅包含本插件创建的未完成单曲订阅；超过退场天数且已搜索过、无下载任务进行中的单曲将自动删除 MP 订阅并标记为未搜到已跳过，为后续歌曲腾出配额。')]),
-        h('section', {class: 'qqm-panel qqm-config-section'}, [title('飞牛音乐歌单同步', '只增不删地把本地已入库歌单曲目汇总到飞牛原生歌单，不新建冗余文件夹。'),
-          toggle('fnmusic_enabled', '启用飞牛音乐歌单同步', '每次同步与单曲入库后自动增量同步到飞牛音乐'),
-          field('fnmusic_host', '飞牛音乐服务地址', {placeholder: 'http://127.0.0.1:5666'}),
+          h('p', {class: 'qqm-rule'}, '优先订阅包含最多缺失歌单曲目的专辑，走 MoviePilot 原生整专搜索、下载与硬链刮削；超过退场小时数且已完成搜索的专辑将自动退场，把名额让给下一批专辑。')]),
+        h('section', {class: 'qqm-panel qqm-config-section'}, [title('飞牛音乐歌单同步', '直连飞牛曲库对账（简繁/双语匹配），只增不删地把飞牛中已有的歌单曲目加入目标歌单。'),
+          toggle('fnmusic_enabled', '启用飞牛音乐歌单同步', '每次同步与音乐入库后直连飞牛曲库对账并自动退避复核'),
+          field('fnmusic_host', '飞牛音乐服务地址', {placeholder: 'http://172.100.0.1:5666'}),
           h('div', {class: 'qqm-form-grid'}, [
             field('fnmusic_username', '飞牛音乐用户名', {placeholder: '输入飞牛账号'}),
             field('fnmusic_password', '飞牛音乐密码', {type: 'password', autocomplete: 'off', placeholder: '仅用于登录获取令牌'}),
           ]),
           field('fnmusic_playlist_name', '目标合并歌单名称', {placeholder: 'FN'}),
-          toggle('fnmusic_auto_scan', '入库后自动触发飞牛曲库扫描', '通过防抖冷却控制扫库频率，便于新入库单曲快速加入歌单'),
+          toggle('fnmusic_auto_scan', '入库后自动触发飞牛曲库扫描', '通过防抖冷却与退避复核确保新入库曲目自动加入歌单'),
           h('p', {class: 'qqm-rule'}, '飞牛音乐 FN 歌单同步严格采用只增不删策略：防止上游版权下架静默隐藏导致飞牛歌单误删；在飞牛音乐 App 中手动移出的曲目也不会重复补回。')]),
         h('section', {class: 'qqm-panel qqm-config-section'}, [title('下载与音乐目录', '以下三项可留空，使用 MP 设置中的默认值。'),
           field('downloader', '下载器', {placeholder: '跟随 MP 默认下载器'}),
           field('save_path', '下载目录', {placeholder: '跟随 MP 音乐下载目录'}),
-          field('library_path', '音乐库目录', {placeholder: '跟随 MP 音乐库目录'}),
-          h('p', {class: 'qqm-rule'}, '支持 qBittorrent 和 Transmission；整张分轨专辑下载做种，仅歌单歌曲入库。MP 音乐目录需使用硬链接或复制整理。'),
-          h('p', {class: 'qqm-rule'}, '新歌曲命中完整下载缓存时，直接使用源目录当前的硬链接或复制规则入库，保留做种原件；未完整的音轨继续等待或搜索。'),
-          h('p', {class: 'qqm-rule'}, '音乐目录每 10 分钟重新核对，下载进度每 15 秒更新。过期历史每天清理，保留 90 天；使用中的订阅和选曲保护记录继续保留。')]),
-        h('section', {class: 'qqm-panel qqm-config-section'}, [title('做种与空间清理', '默认保留完整专辑，可按 PT 站点做种要求设置清理期限。'),
-          field('unselected_cleanup_days', '未入库歌曲保留天数', {type: 'number', min: 0, max: 3650}),
-          h('p', {class: 'qqm-rule'}, '0 表示不自动清理。整专下载且歌单歌曲全部入库后开始计时，并要求累计做种达到该天数；暂停时间会延后清理。'),
-          h('p', {class: 'qqm-rule'}, '到期后先移除做种任务，再只删除未入库音频；音乐库、已入库歌曲的下载源文件及封面等附件保留。每次歌单同步时检查，不影响 60 分钟的同步设置。')]),
+          field('library_path', '音乐库目录（飞牛不可用时兜底）', {placeholder: '跟随 MP 音乐库目录'}),
+          h('p', {class: 'qqm-rule'}, '整专下载与硬链刮削完全由 MoviePilot 原生流程负责，支持 qBittorrent 自动分类管理。')]),
         error.value && h('p', {class: 'qqm-error-text', role: 'alert'}, error.value),
         h('div', {class: 'qqm-config-actions'}, [button('取消', () => emit('close')), button('保存设置', save, {primary: true, icon: 'check'})]),
       ]);

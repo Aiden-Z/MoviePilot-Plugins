@@ -1,12 +1,17 @@
-"""QQ、网易云歌单完整读取与同步账本；不依赖 MP 运行环境。"""
+"""QQ、网易云歌单完整读取、简繁/双语归一化与按专辑聚合同步账本；不依赖 MP 运行环境。"""
 
+import hashlib
 import html
 import re
 import unicodedata
-from datetime import datetime, timezone
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit, urlunsplit
-from pathlib import PurePosixPath
+
+try:
+    from zhconv import convert as _zhconv_convert  # type: ignore
+except Exception:  # pragma: no cover - optional in bare unit-test venv
+    _zhconv_convert = None
 
 
 class PlaylistError(ValueError):
@@ -14,6 +19,111 @@ class PlaylistError(ValueError):
 
 
 MUSIC_SOURCES = ("qqmusic", "netease")
+AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ape", ".dsf", ".aiff", ".aif", ".ogg", ".opus", ".wma"}
+
+# Offline Traditional -> Simplified fallback table when zhconv is unavailable.
+_TRAD_TO_SIMP = str.maketrans({
+    "倫": "伦", "蕭": "萧", "傑": "杰", "陳": "陈", "張": "张", "劉": "刘", "黃": "黄", "許": "许",
+    "鄧": "邓", "華": "华", "愛": "爱", "夢": "梦", "風": "风", "聲": "声", "國": "国", "樂": "乐",
+    "臺": "台", "檯": "台", "葉": "叶", "雙": "双", "驚": "惊", "歎": "叹", "嘆": "叹", "號": "号",
+    "頭": "头", "裡": "里", "裏": "里", "這": "这", "時": "时", "過": "过", "說": "说", "聽": "听",
+    "讓": "让", "飛": "飞", "雲": "云", "後": "后", "歸": "归", "為": "为", "爲": "为", "無": "无",
+    "與": "与", "來": "来", "開": "开", "關": "关", "門": "门", "問": "问", "間": "间", "點": "点",
+    "邊": "边", "靜": "静", "離": "离", "別": "别", "誰": "谁", "還": "还", "當": "当", "總": "总",
+    "會": "会", "對": "对", "樣": "样", "實": "实", "學": "学", "書": "书", "寫": "写", "畫": "画",
+    "電": "电", "車": "车", "長": "长", "見": "见", "親": "亲", "覺": "觉", "記": "记", "話": "话",
+    "語": "语", "請": "请", "謝": "谢", "錯": "错", "鐵": "铁", "銀": "银", "鐘": "钟", "陰": "阴",
+    "陽": "阳", "難": "难", "鳥": "鸟", "魚": "鱼", "鳳": "凤", "鴿": "鸽", "橋": "桥", "淚": "泪",
+    "尋": "寻", "馬": "马", "體": "体", "髮": "发", "發": "发", "麼": "么", "嗎": "吗", "妳": "你",
+    "願": "愿", "戀": "恋", "憶": "忆", "傷": "伤", "歡": "欢", "歲": "岁", "溫": "温", "滅": "灭",
+    "滿": "满", "漢": "汉", "灣": "湾", "燈": "灯", "燒": "烧", "熱": "热", "獨": "独", "現": "现",
+    "環": "环", "瘋": "疯", "盡": "尽", "眾": "众", "衆": "众", "禮": "礼", "種": "种", "節": "节",
+    "簡": "简", "紅": "红", "約": "约", "純": "纯", "紙": "纸", "細": "细", "組": "组", "終": "终",
+    "經": "经", "結": "结", "給": "给", "絕": "绝", "線": "线", "綫": "线", "綠": "绿", "網": "网",
+    "羅": "罗", "聖": "圣", "聯": "联", "聰": "聪", "臉": "脸", "舊": "旧", "萬": "万", "藍": "蓝",
+    "藥": "药", "蘇": "苏", "處": "处", "裝": "装", "補": "补", "製": "制", "複": "复", "觀": "观",
+    "視": "视", "計": "计", "試": "试", "詩": "诗", "該": "该", "詳": "详", "誤": "误", "調": "调",
+    "談": "谈", "論": "论", "證": "证", "識": "识", "譯": "译", "議": "议", "護": "护", "讀": "读",
+    "變": "变", "貝": "贝", "財": "财", "貴": "贵", "買": "买", "賣": "卖", "費": "费", "資": "资",
+    "賞": "赏", "贊": "赞", "贏": "赢", "趕": "赶", "趙": "赵", "跡": "迹", "輪": "轮", "輕": "轻",
+    "載": "载", "較": "较", "輩": "辈", "輝": "辉", "輸": "输", "轉": "转", "辭": "辞", "辦": "办",
+    "達": "达", "違": "违", "連": "连", "進": "进", "遊": "游", "運": "运", "遠": "远", "適": "适",
+    "選": "选", "遺": "遗", "邁": "迈", "鄭": "郑", "鄰": "邻", "醫": "医", "釋": "释", "針": "针",
+    "釣": "钓", "鈴": "铃", "銅": "铜", "鎖": "锁", "錦": "锦", "鍵": "键", "鎮": "镇", "鏡": "镜",
+    "鑑": "鉴", "閃": "闪", "閉": "闭", "閒": "闲", "悶": "闷", "聞": "闻", "閣": "阁", "閱": "阅",
+    "闊": "阔", "闖": "闯", "陸": "陆", "階": "阶", "際": "际", "隨": "随", "險": "险", "隱": "隐",
+    "隻": "只", "雜": "杂", "雞": "鸡", "靈": "灵", "韻": "韵", "響": "响", "頁": "页", "頂": "顶",
+    "項": "项", "順": "顺", "須": "须", "預": "预", "頑": "顽", "領": "领", "頻": "频", "顆": "颗",
+    "題": "题", "額": "额", "顏": "颜", "類": "类", "顧": "顾", "顯": "显", "飄": "飘", "飯": "饭",
+    "飲": "饮", "飽": "饱", "飾": "饰", "養": "养", "餘": "余", "館": "馆", "駐": "驻", "駕": "驾",
+    "駛": "驶", "驕": "骄", "驗": "验", "驟": "骤", "鬆": "松", "鬧": "闹", "鬱": "郁", "魯": "鲁",
+    "鮮": "鲜", "鯨": "鲸", "鳴": "鸣", "鴨": "鸭", "鴻": "鸿", "鵝": "鹅", "鶴": "鹤", "鷹": "鹰",
+    "麗": "丽", "麥": "麦", "麵": "面", "齊": "齐", "齒": "齿", "齡": "龄", "龍": "龙", "龐": "庞",
+    "龔": "龚", "龜": "龟", "專": "专", "輯": "辑", "啟": "启", "迴": "回", "煙": "烟", "腳": "脚",
+    "豔": "艳", "衛": "卫", "衝": "冲", "觸": "触", "謎": "谜", "豐": "丰", "躍": "跃", "軀": "躯",
+    "軌": "轨", "軒": "轩", "釀": "酿", "韓": "韩", "牀": "床", "峯": "峰", "巖": "岩",
+})
+
+_PAREN_SEGMENT_RE = re.compile(r"[\(\[（【]([^()\[\]（）【】]+)[\)\]）】]")
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:/|、|&|,|，|;|；|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|×)\s*", re.IGNORECASE)
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def to_simplified(value: str) -> str:
+    """将繁体中文转为简体中文（优先使用 zhconv，离线环境回退内置映射表）。"""
+    text = str(value or "")
+    if not text:
+        return ""
+    if _zhconv_convert is not None:
+        try:
+            text = _zhconv_convert(text, "zh-hans")
+        except Exception:
+            pass
+    return text.translate(_TRAD_TO_SIMP)
+
+
+def text_key(value: str) -> str:
+    """简繁统一 + NFKC 归一化 + 仅保留字母数字用于稳定匹配。"""
+    normalized = to_simplified(unicodedata.normalize("NFKC", html.unescape(str(value or "")))).casefold()
+    return "".join(c for c in normalized if c.isalnum())
+
+
+def artist_keys(raw) -> set[str]:
+    """提取歌手的所有归一化匹配键：支持简繁统一、括号双语别名、组合拆分与艺名中文段。"""
+    if raw is None:
+        return set()
+    items = raw if isinstance(raw, (list, tuple, set)) else [raw]
+    keys: set[str] = set()
+    for entry in items:
+        name = entry.get("name") if isinstance(entry, dict) else entry
+        name_str = html.unescape(str(name or "")).strip()
+        if not name_str:
+            continue
+        full = text_key(name_str)
+        if full:
+            keys.add(full)
+        # Extract parenthetical aliases (e.g. "周杰倫 (Jay Chou)" -> "周杰伦" + "jaychou")
+        for inner in _PAREN_SEGMENT_RE.findall(name_str):
+            inner_key = text_key(inner)
+            if inner_key:
+                keys.add(inner_key)
+        stripped = _PAREN_SEGMENT_RE.sub(" ", name_str).strip()
+        if stripped and stripped != name_str:
+            stripped_key = text_key(stripped)
+            if stripped_key:
+                keys.add(stripped_key)
+        # Split multi-artist / band credits (e.g. "伍佰 & China Blue" -> "伍佰", "chinablue")
+        for base in (name_str, stripped):
+            for part in _ARTIST_SPLIT_RE.split(base):
+                part_key = text_key(part)
+                if part_key:
+                    keys.add(part_key)
+                # Handle prefix stage names like "G.E.M.邓紫棋" -> "邓紫棋"
+                for cjk in _CJK_RUN_RE.findall(to_simplified(part)):
+                    cjk_key = text_key(cjk)
+                    if cjk_key:
+                        keys.add(cjk_key)
+    return keys
 
 
 def playlist_cover_url(value, source):
@@ -182,81 +292,6 @@ def playlist_ids(values, resolve=playlist_id) -> list[str]:
     return result
 
 
-def text_key(value: str) -> str:
-    value = unicodedata.normalize("NFKC", html.unescape(str(value or ""))).casefold()
-    return "".join(c for c in value if c.isalnum())
-
-
-AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ape", ".dsf", ".aiff", ".aif", ".ogg", ".opus", ".wma"}
-
-
-def track_file_selection(song: dict, files: list[str], related_songs=()) -> dict:
-    """按完整歌名精确选分轨；序号、目录名或专辑同名不能代替歌曲证据。"""
-    paths = [PurePosixPath(str(name).replace("\\", "/")) for name in files or []]
-    result = {"allowed": False, "files": [], "matches": {}, "audio_count": 0}
-
-    def reject(reason):
-        return {**result, "reason": reason}
-
-    if any(p.is_absolute() or ".." in p.parts or "\x00" in str(p) for p in paths):
-        return reject("种子文件路径异常，跳过")
-    if len({str(p) for p in paths}) != len(paths):
-        return reject("种子文件路径重复，无法安全选曲")
-    if any(p.suffix.casefold() == ".cue" for p in paths):
-        return reject("含 CUE 的资源暂跳过，保留单曲订阅")
-    audio = [p for p in paths if p.suffix.casefold() in AUDIO_EXTENSIONS]
-    result["audio_count"] = len(audio)
-
-    def matching(target):
-        def credit_base(value):
-            value = unicodedata.normalize("NFKC", value)
-            credit = re.search(r"\s*[\[(]\s*(?:feat\.?|ft\.?|featuring)\s+([^\])]+)[\])]\s*$", value, re.I)
-            if credit:
-                names = re.split(r"\s*[,，/&、]\s*|\s+and\s+", credit[1], flags=re.I)
-                if names and all(text_key(name) in {text_key(a) for a in target["artists"]} for name in names):
-                    return value[:credit.start()].strip()
-            return value
-
-        titles = {text_key(target["title"]), text_key(credit_base(target["title"]))}
-        allowed = set(titles)
-        for title in titles:
-            for artist in target["artists"]:
-                allowed.update({text_key(artist) + title, title + text_key(artist)})
-        found = []
-        for path in audio:
-            stem = re.sub(r"^\s*(?:CD\d+[ ._-]+)?\d{1,3}[\s._-]+", "", path.stem, flags=re.I)
-            if text_key(stem) in allowed or text_key(credit_base(stem)) in allowed:
-                found.append(str(path))
-        return found
-
-    requested = matching(song)
-    if len(requested) != 1:
-        return reject("目标歌曲未找到唯一匹配音频，跳过缺曲或版本歧义资源")
-    selected = set(requested)
-    matches = {str(song.get("mid") or "target"): requested[0]}
-    artist_keys = {text_key(a) for a in song["artists"]}
-    for other in related_songs:
-        # 仅顺带选择当前歌单中同歌手、同一发行的歌曲，不猜测合辑归属。
-        same_album = bool(song.get("album_mid") and song.get("album_mid") == other.get("album_mid"))
-        if not same_album:
-            same_album = bool(song.get("album") and text_key(song["album"]) == text_key(other.get("album")))
-        if not same_album or not artist_keys.intersection(text_key(a) for a in other["artists"]):
-            continue
-        found = matching(other)
-        if len(found) == 1:
-            selected.add(found[0])
-            matches[str(other["mid"])] = found[0]
-    result.update(allowed=True, files=[str(p) for p in audio if str(p) in selected], matches=matches,
-                  reason=f"已核验分轨：仅 {len(selected)}/{len(audio)} 首歌单歌曲入库")
-    return result
-
-
-def single_track_check(song: dict, files: list[str]) -> tuple[bool, str]:
-    """兼容旧检查入口；单曲身份允许从分轨专辑精确选取。"""
-    plan = track_file_selection(song, files)
-    return plan["allowed"], plan["reason"]
-
-
 def normalize_song(raw: dict) -> dict:
     mid = str(raw.get("mid") or raw.get("songmid") or "")
     title = html.unescape(str(raw.get("name") or raw.get("title") or raw.get("songname") or "")).strip()
@@ -350,8 +385,8 @@ def merge_snapshot(previous: dict | None, snapshot: dict, now: float) -> dict:
 
 
 def merge_playlists(previous, snapshots, errors, configured, now):
-    """各歌单独立快照，合并成员关系；失败保留该歌单上次完整结果。"""
-    state = previous or {"version": 1, "tracks": {}}
+    """各歌单独立快照，合并成员关系；失败保留该歌单上次完整结果，保护已入库/下架记录。"""
+    state = previous or {"version": 2, "tracks": {}}
     tracks = state.setdefault("tracks", {})
     aliases = state.setdefault("identity_aliases", {})
 
@@ -429,7 +464,6 @@ def merge_playlists(previous, snapshots, errors, configured, now):
         if item["present"]:
             item.pop("inactive_since", None)
         else:
-            # Legacy inactive rows get a full retention window starting on migration.
             item.setdefault("inactive_since", now)
     unavailable = [item for pid in configured for item in playlists[pid].get("unavailable", [])]
     state["playlist"] = {
@@ -440,8 +474,261 @@ def merge_playlists(previous, snapshots, errors, configured, now):
     if snapshots:
         state["last_fetch"] = now
     state["last_error"] = "；".join(f"{pid}：{error}" for pid, error in errors.items())
-    state["version"] = 2
+    state["version"] = 3
     return state
+
+
+def canonical_album_key(song: dict) -> str:
+    """按简繁归一化的 (主歌手, 专辑名) 生成跨平台稳定专辑键；无专辑名时回退歌名。"""
+    artists = song.get("artists") or []
+    primary_artist = str(artists[0] if artists else "").strip()
+    album_name = str(song.get("album") or "").strip() or str(song.get("title") or "").strip()
+    return f"{text_key(primary_artist)}::{text_key(album_name)}"
+
+
+def _album_media_identity(song: dict, group_key: str) -> tuple[str, str]:
+    source = str(song.get("source") or ("netease" if str(song.get("mid") or "").startswith("netease:") else "qqmusic"))
+    raw_album_mid = str(song.get("album_mid") or "").strip()
+    if raw_album_mid.startswith(f"{source}:"):
+        raw_album_mid = raw_album_mid.split(":", 1)[1]
+    elif ":" in raw_album_mid:
+        raw_album_mid = raw_album_mid.split(":", 1)[1]
+    if raw_album_mid:
+        return source, f"album:{raw_album_mid}"
+    digest = hashlib.sha1(group_key.encode("utf-8")).hexdigest()[:16]
+    return source, f"album:k_{digest}"
+
+
+def aggregate_albums(state: dict, now: float) -> dict:
+    """将当前歌单中的曲目按 (主歌手, 专辑) 聚合为原生整专订阅目标，并同步专辑/曲目状态。"""
+    tracks = state.get("tracks") or {}
+    albums = state.setdefault("albums", {})
+    groups: dict[str, list[tuple[str, dict]]] = {}
+
+    for mid, item in tracks.items():
+        if not isinstance(item, dict) or not item.get("present"):
+            continue
+        song = item.get("song") or {}
+        if not song.get("title"):
+            continue
+        gkey = canonical_album_key(song)
+        groups.setdefault(gkey, []).append((mid, item))
+
+    for gkey, members in groups.items():
+        existing = albums.get(gkey)
+        # Prefer a member with album_mid and year for best metadata.
+        best_mid, best_item = max(
+            members,
+            key=lambda pair: (
+                bool((pair[1].get("song") or {}).get("album")),
+                bool((pair[1].get("song") or {}).get("album_mid")),
+                bool((pair[1].get("song") or {}).get("year")),
+                float(pair[1].get("first_seen") or 0),
+            ),
+        )
+        song = best_item["song"]
+        album_title = str(song.get("album") or "").strip() or str(song.get("title") or "").strip()
+        artists_list: list[str] = []
+        for _, m_item in members:
+            for a in (m_item.get("song") or {}).get("artists") or []:
+                if a and a not in artists_list:
+                    artists_list.append(a)
+        primary_artist = str(((song.get("artists") or [""])[0]) or (artists_list[0] if artists_list else "")).strip()
+        year = next((m_item["song"].get("year") for _, m_item in members if (m_item.get("song") or {}).get("year")), None)
+        cover_url = next((m_item["song"].get("cover_url") for _, m_item in members if (m_item.get("song") or {}).get("cover_url")), "")
+        track_mids = [m for m, _ in members]
+        first_seen = max(float(m_item.get("first_seen") or now) for _, m_item in members)
+
+        if existing is None:
+            source, media_id = _album_media_identity(song, gkey)
+            existing = {
+                "key": gkey,
+                "media_source": source,
+                "media_id": media_id,
+                "album": album_title,
+                "artist": primary_artist,
+                "artists": artists_list or ([primary_artist] if primary_artist else []),
+                "year": year,
+                "cover_url": cover_url,
+                "track_mids": track_mids,
+                "present": True,
+                "first_seen": first_seen,
+                "status": "pending",
+                "attempts": 0,
+                "subscription_id": None,
+                "error": "",
+            }
+            albums[gkey] = existing
+        else:
+            existing["album"] = album_title
+            existing["artist"] = primary_artist
+            existing["artists"] = artists_list or existing.get("artists") or []
+            if year and not existing.get("year"):
+                existing["year"] = year
+            if cover_url and not existing.get("cover_url"):
+                existing["cover_url"] = cover_url
+            existing["track_mids"] = track_mids
+            existing["present"] = True
+            existing["first_seen"] = first_seen
+
+        # All playlist tracks in this album are already in Feiniu Music / library -> album complete!
+        # If an active MP subscription_id is still attached, leave status='subscribed' so Stage 3
+        # (retire_unfound_albums) deletes the native MP subscription and marks it completed cleanly.
+        missing_mids = [m for m in track_mids if tracks[m].get("status") != "library"]
+        if not missing_mids:
+            if not (existing.get("status") == "subscribed" and existing.get("subscription_id")):
+                existing["status"] = "library"
+                existing["error"] = ""
+                existing["search_pending"] = False
+        elif existing.get("status") == "library":
+            # A new playlist track from this album was added later and is not in library yet.
+            existing["status"] = "pending"
+            existing["subscription_id"] = None
+
+        # Mirror album status onto non-library playlist tracks for unified UI projection.
+        alb_status = existing.get("status") or "pending"
+        alb_sid = existing.get("subscription_id")
+        for m in track_mids:
+            t_item = tracks[m]
+            t_item["album_key"] = gkey
+            if t_item.get("status") == "library":
+                continue
+            if alb_status in ("pending", "subscribed", "not_found", "failed"):
+                t_item["status"] = alb_status
+                t_item["subscription_id"] = alb_sid if alb_status == "subscribed" else None
+                if alb_status == "not_found" and existing.get("not_found_at"):
+                    t_item["not_found_at"] = existing["not_found_at"]
+                if alb_status == "failed":
+                    t_item["error"] = existing.get("error", "")
+                elif alb_status in ("pending", "subscribed", "not_found"):
+                    t_item["error"] = ""
+
+    for gkey, alb in albums.items():
+        if gkey not in groups:
+            alb["present"] = False
+
+    return albums
+
+
+def process_pending_albums(
+    state: dict,
+    *,
+    now: float,
+    limit: int,
+    existing_albums: dict,
+    subscribe_album,
+    save,
+    stopped=lambda: False,
+    workers: int = 1,
+) -> int:
+    """按「缺失歌单曲目最多优先」创建原生 MoviePilot 整专订阅，受 limit 预算控制。"""
+    tracks = state.get("tracks") or {}
+    albums = state.get("albums") or {}
+    created = 0
+    attempted = 0
+
+    def missing_count(alb):
+        return sum(1 for m in alb.get("track_mids", []) if m in tracks and tracks[m].get("present") and tracks[m].get("status") != "library")
+
+    ordered = sorted(
+        albums.items(),
+        key=lambda pair: (missing_count(pair[1]), float(pair[1].get("first_seen") or 0)),
+        reverse=True,
+    )
+
+    def _sync_track_status(alb):
+        st = alb.get("status") or "pending"
+        sid = alb.get("subscription_id")
+        for m in alb.get("track_mids", []):
+            t_item = tracks.get(m)
+            if not t_item or not t_item.get("present") or t_item.get("status") == "library":
+                continue
+            t_item["status"] = st
+            t_item["subscription_id"] = sid if st == "subscribed" else None
+            t_item["error"] = alb.get("error", "") if st == "failed" else ""
+
+    def candidates():
+        nonlocal attempted
+        for gkey, alb in ordered:
+            if stopped() or (limit and attempted >= limit):
+                break
+            if not alb.get("present") or alb.get("status") in ("library", "subscribed", "not_found"):
+                continue
+            if float(alb.get("retry_at") or 0) > now:
+                continue
+            if missing_count(alb) <= 0:
+                alb["status"] = "library"
+                alb["error"] = ""
+                save(state)
+                continue
+            ident = media_key(alb.get("media_source"), alb.get("media_id"))
+            if ident in existing_albums:
+                alb.update(
+                    status="subscribed",
+                    subscription_id=existing_albums[ident],
+                    error="",
+                    search_pending=True,
+                )
+                alb.setdefault("synced_at", now)
+                _sync_track_status(alb)
+                save(state)
+                continue
+            attempted += 1
+            alb["attempts"] = int(alb.get("attempts") or 0) + 1
+            yield gkey, alb
+
+    def commit(gkey, alb, result):
+        nonlocal created
+        try:
+            sid, error = result
+            if not sid:
+                raise RuntimeError(error or "MP 没有返回专辑订阅 ID")
+            alb.update(
+                status="subscribed",
+                subscription_id=sid,
+                error="",
+                synced_at=now,
+                search_pending=True,
+            )
+            existing_albums[media_key(alb.get("media_source"), alb.get("media_id"))] = sid
+            _sync_track_status(alb)
+            created += 1
+        except Exception as error:
+            alb.update(status="failed", error=str(error)[:250], retry_at=now + 3600)
+            _sync_track_status(alb)
+        save(state)
+
+    def call(alb):
+        try:
+            return subscribe_album(alb)
+        except Exception as error:
+            return None, str(error)[:250]
+
+    if workers <= 1:
+        for gkey, alb in candidates():
+            commit(gkey, alb, call(alb))
+    else:
+        iterator = iter(candidates())
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fnm-album-sub") as executor:
+            pending = {}
+            exhausted = False
+            while pending or not exhausted:
+                while len(pending) < workers and not exhausted:
+                    candidate = next(iterator, None)
+                    if candidate is None:
+                        exhausted = True
+                        break
+                    gkey, alb = candidate
+                    pending[executor.submit(call, alb)] = (gkey, alb)
+                if pending:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        gkey, alb = pending.pop(future)
+                        commit(gkey, alb, future.result())
+
+    state["last_sync"] = now
+    save(state)
+    return created
 
 
 def summary(state: dict) -> dict:
@@ -453,90 +740,21 @@ def summary(state: dict) -> dict:
             counts[status] = counts.get(status, 0) + 1
             if item.get("fnmusic_synced"):
                 fnmusic_synced += 1
+    album_counts = {k: 0 for k in ("total", "pending", "subscribed", "library", "failed", "not_found")}
+    for alb in (state.get("albums") or {}).values():
+        if alb.get("present"):
+            album_counts["total"] += 1
+            astatus = alb.get("status") or "pending"
+            album_counts[astatus] = album_counts.get(astatus, 0) + 1
     return {
         "playlist": state.get("playlist", {}),
         "playlists": [{k: v for k, v in entry.items() if k != "mids"}
                       for entry in state.get("playlists", {}).values() if entry.get("enabled")],
         "tracked": sum(counts.values()),
         **counts,
+        "albums": album_counts,
         "fnmusic_synced": fnmusic_synced,
         "last_fetch": state.get("last_fetch"),
         "last_sync": state.get("last_sync"),
         "last_error": state.get("last_error", ""),
     }
-
-
-def process_pending(state, *, now, limit, existing, in_library, subscribe, save, stopped=lambda: False,
-                    workers=1):
-    """limit=0 一轮处理全部；有界并行调用宿主，只有主线程更新持久账本。"""
-    created = 0
-    attempted = 0
-    # 新增歌曲优先于首次导入的历史积压，避免新收藏等待整轮回填完成。
-    ordered = sorted(state["tracks"].items(), key=lambda pair: pair[1]["first_seen"], reverse=True)
-    def candidates():
-        nonlocal attempted
-        for mid, item in ordered:
-            if stopped() or (limit and attempted >= limit):
-                break
-            if not item.get("present") or item["status"] in ("library", "subscribed", "not_found") or item.get("cache_pending"):
-                continue
-            if item.get("retry_at", 0) > now:
-                continue
-            if mid in existing:
-                item.update(status="subscribed", subscription_id=existing[mid], error="", search_pending=True)
-                item.setdefault("synced_at", now)
-                save(state)
-                continue
-            library_path = in_library(item["song"])
-            if library_path:
-                item.update(status="library", library_path=library_path, error="")
-                save(state)
-                continue
-            attempted += 1
-            item["attempts"] += 1
-            yield mid, item
-
-    def commit(mid, item, result):
-        nonlocal created
-        try:
-            sid, error = result
-            if not sid:
-                raise RuntimeError(error or "MP 没有返回订阅 ID")
-            item.update(status="subscribed", subscription_id=sid, error="", synced_at=now, search_pending=True)
-            existing[mid] = sid
-            created += 1
-        except Exception as error:
-            item.update(status="failed", error=str(error)[:250], retry_at=now + 3600)
-        save(state)
-
-    def call(song):
-        try:
-            return subscribe(song)
-        except Exception as error:
-            return None, str(error)[:250]
-
-    if workers <= 1:
-        for mid, item in candidates():
-            commit(mid, item, call(item["song"]))
-    else:
-        iterator = iter(candidates())
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="qq-subscribe") as executor:
-            pending = {}
-            exhausted = False
-            while pending or not exhausted:
-                while len(pending) < workers and not exhausted:
-                    candidate = next(iterator, None)
-                    if candidate is None:
-                        exhausted = True
-                        break
-                    mid, item = candidate
-                    pending[executor.submit(call, item["song"])] = (mid, item)
-                if pending:
-                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        mid, item = pending.pop(future)
-                        # 停止后仍保存已经提交成功的在途任务，最多 workers 个。
-                        commit(mid, item, future.result())
-    state["last_sync"] = now
-    save(state)
-    return created
