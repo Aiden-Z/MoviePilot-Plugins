@@ -222,3 +222,19 @@ def test_restart_and_unchanged_multi_playlist_do_not_duplicate_album_subscriptio
         state, now=200, limit=0, existing_albums={},
         subscribe_album=lambda _: pytest.fail("duplicate"), save=lambda _: None
     ) == 0
+
+
+def test_clean_album_title_strips_packaging_suffixes_but_preserves_recording_versions():
+    assert core.clean_album_title("÷ (Deluxe)") == "÷"
+    assert core.clean_album_title("x (Deluxe Edition)") == "x"
+    assert core.clean_album_title("Save Rock And Roll (Explicit)") == "Save Rock And Roll"
+    assert core.clean_album_title("The Wall (2011 Remastered Version)") == "The Wall"
+    assert core.clean_album_title("Random Access Memories (10th Anniversary Edition)") == "Random Access Memories"
+    assert core.clean_album_title("魔杰座 (豪华版)") == "魔杰座"
+    assert core.clean_album_title("迷藏（数字专辑）") == "迷藏"
+    # Recording versions & non-packaging identifiers MUST be preserved
+    assert core.clean_album_title("Plain Jane (Remix)") == "Plain Jane (Remix)"
+    assert core.clean_album_title("Unplugged (Live)") == "Unplugged (Live)"
+    assert core.clean_album_title("AVĪCI (01)") == "AVĪCI (01)"
+    # Never strip into empty string
+    assert core.clean_album_title("(Deluxe)") == "(Deluxe)"

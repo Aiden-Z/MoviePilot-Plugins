@@ -127,3 +127,75 @@ def test_reopen_not_found_albums_respects_cooldown_and_force():
     assert state["albums"]["周杰伦::魔杰座"]["status"] == "pending"
     assert state["tracks"]["m1"]["status"] == "pending"
     assert state["tracks"]["m2"]["status"] == "library"
+
+
+def test_non_blocking_immediate_retirement_when_mp_search_finished_empty():
+    # Real MP SubscriptionSnapshot has state="R" and NO last_search attribute.
+    # Even only 60s after creation (well below give_up_hours=2), once MP transitions N->R
+    # and the search task is terminal ("completed" / "failed"), it retires immediately!
+    state = _album_state(synced_at=NOW - 60)
+    deleted = []
+    sub = SimpleNamespace(id=101, media_source="qqmusic", media_id="album:alb1", music_type="album", best_version=0, state="R")
+    res = retirement.retire_unfound_albums(
+        state,
+        now=NOW,
+        give_up_hours=2,
+        get_subscription=lambda sid: sub if sid == 101 else None,
+        delete_subscription=lambda sid: deleted.append(sid),
+        has_active_download=lambda *_: False,
+        get_search_task_state=lambda sid: "completed" if sid == 101 else None,
+        save=lambda _: None,
+    )
+    assert res == {"retired": 1, "completed": 0, "active": 0}
+    assert deleted == [101]
+    assert state["albums"]["周杰伦::魔杰座"]["status"] == "not_found"
+
+
+def test_non_blocking_waits_while_mp_search_task_is_queued_or_state_n_until_fallback_timeout():
+    # While task is still queued (e.g. retrying deferred site) and elapsed < give_up_hours, DO NOT retire.
+    state = _album_state(synced_at=NOW - 300)
+    sub_r_queued = SimpleNamespace(id=101, media_source="qqmusic", media_id="album:alb1", music_type="album", best_version=0, state="R")
+    res1 = retirement.retire_unfound_albums(
+        state,
+        now=NOW,
+        give_up_hours=2,
+        get_subscription=lambda _: sub_r_queued,
+        delete_subscription=lambda _: None,
+        has_active_download=lambda *_: False,
+        get_search_task_state=lambda _: "queued",
+        save=lambda _: None,
+    )
+    assert res1 == {"retired": 0, "completed": 0, "active": 1}
+
+    # Once elapsed >= give_up_hours, even a stuck queued task retires via safety fallback (no last_search needed!).
+    state_stuck = _album_state(synced_at=NOW - 3 * HOUR)
+    deleted = []
+    res2 = retirement.retire_unfound_albums(
+        state_stuck,
+        now=NOW,
+        give_up_hours=2,
+        get_subscription=lambda _: sub_r_queued,
+        delete_subscription=lambda sid: deleted.append(sid),
+        has_active_download=lambda *_: False,
+        get_search_task_state=lambda _: "queued",
+        save=lambda _: None,
+    )
+    assert res2 == {"retired": 1, "completed": 0, "active": 0}
+    assert deleted == [101]
+
+
+def test_retire_preserves_album_in_mp_history_waiting_for_feiniu_scan():
+    # MP completed subscription and moved it to subscribehistory (so get_subscription returns None)
+    state = _album_state(synced_at=NOW - 3 * HOUR)
+    res = retirement.retire_unfound_albums(
+        state,
+        now=NOW,
+        give_up_hours=2,
+        get_subscription=lambda _: None,
+        delete_subscription=lambda _: None,
+        has_active_download=lambda *_: False,
+        is_in_history=lambda _gkey, _alb: True,
+        save=lambda _: None,
+    )
+    assert res == {"retired": 0, "completed": 0, "active": 1}
+    assert state["albums"]["周杰伦::魔杰座"]["status"] == "subscribed"

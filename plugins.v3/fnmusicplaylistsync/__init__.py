@@ -34,6 +34,7 @@ from .core import (
     PlaylistError,
     aggregate_albums,
     artist_keys,
+    clean_album_title,
     fetch_netease_playlist,
     fetch_playlist,
     media_key,
@@ -44,6 +45,7 @@ from .core import (
     process_pending_albums,
     summary,
     text_key,
+    to_simplified,
     track_key,
 )
 from .fnmusic import FnMusicClient, redact_secrets, sync_fnmusic_playlist
@@ -105,9 +107,9 @@ class FnMusicPlaylistSync(_PluginBase):
     """QQ/网易云歌单 → 飞牛曲库直连对账 + MoviePilot 原生整专聚合订阅。"""
 
     plugin_name = "飞牛音乐歌单同步"
-    plugin_desc = "持续同步 QQ 与网易云歌单：飞牛曲库直连对账只增不删进 FN 歌单，缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅。"
+    plugin_desc = "持续同步 QQ 与网易云歌单：飞牛曲库直连对账只增不删进 FN 歌单，缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅（非阻塞队列）。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "2.0.2"
+    plugin_version = "2.1.0"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -132,28 +134,28 @@ class FnMusicPlaylistSync(_PluginBase):
 
         # Migrate legacy give_up_days -> give_up_hours seamlessly when give_up_hours is not yet set.
         if raw.get("give_up_hours") is not None and str(raw.get("give_up_hours")).strip() != "":
-            give_up_hours = _non_negative_int(raw.get("give_up_hours"), 12, maximum=8760)
+            give_up_hours = _non_negative_int(raw.get("give_up_hours"), 2, maximum=8760)
         elif raw.get("give_up_days") is not None and str(raw.get("give_up_days")).strip() != "":
             give_up_hours = _non_negative_int(raw.get("give_up_days"), 1, maximum=365) * 24
         else:
-            give_up_hours = 12
+            give_up_hours = 2
 
         self._config = {
             "enabled": False,
             "playlist_urls": "",
             "netease_playlist_urls": "",
-            "interval": 60,
+            "interval": 15,
             "subscribe_workers": 4,
             "immediate_search": True,
             "save_path": "",
             "library_path": "",
             "downloader": "",
             "dry_run": True,
-            "max_active_subscriptions": 40,
-            "batch_limit": 20,
+            "max_active_subscriptions": 8,
+            "batch_limit": 8,
             "subscribe_sites": [],
             "give_up_hours": give_up_hours,
-            "not_found_cooldown_days": 0,
+            "not_found_cooldown_days": 7,
             "fnmusic_enabled": False,
             "fnmusic_host": "",
             "fnmusic_username": "",
@@ -164,17 +166,17 @@ class FnMusicPlaylistSync(_PluginBase):
         }
         self._config.update(raw)
         self._config["give_up_hours"] = give_up_hours
-        self._config["interval"] = max(1, int(self._config.get("interval") or 60))
+        self._config["interval"] = max(1, int(self._config.get("interval") or 15))
         self._config["subscribe_workers"] = max(1, min(8, int(self._config.get("subscribe_workers") or 4)))
         self._config["max_active_subscriptions"] = _non_negative_int(
-            self._config.get("max_active_subscriptions"), 40, maximum=1000
+            self._config.get("max_active_subscriptions"), 8, maximum=1000
         )
         self._config["batch_limit"] = _non_negative_int(
-            self._config.get("batch_limit"), 20, maximum=1000
+            self._config.get("batch_limit"), 8, maximum=1000
         )
         self._config["subscribe_sites"] = _parse_subscribe_sites(self._config.get("subscribe_sites"))
         self._config["not_found_cooldown_days"] = _non_negative_int(
-            self._config.get("not_found_cooldown_days"), 0, maximum=3650
+            self._config.get("not_found_cooldown_days"), 7, maximum=3650
         )
         self._config["fnmusic_enabled"] = bool(self._config.get("fnmusic_enabled"))
         self._config["fnmusic_host"] = str(self._config.get("fnmusic_host") or "").strip()
@@ -281,18 +283,23 @@ class FnMusicPlaylistSync(_PluginBase):
                 1,
                 int(album.get("total_tracks") or len(album.get("track_mids") or []) or 1),
             )
+            clean_title = clean_album_title(album["album"])
+            simplified_title = to_simplified(clean_title)
+            title_aliases = [clean_title]
+            if simplified_title and simplified_title != clean_title:
+                title_aliases.append(simplified_title)
             return MusicInfo(
                 media_source=MediaSource(source),
                 media_id=sid_str,
                 music_type="album",
-                title=album["album"],
-                album=album["album"],
+                title=clean_title,
+                album=clean_title,
                 artists=artists,
                 album_artist=album.get("artist") or (artists[0] if artists else None),
-                year=album.get("year"),
+                year=None,
                 total_tracks=total_tracks,
                 cover_url=cover,
-                title_aliases=[album["album"]],
+                title_aliases=title_aliases,
                 artist_aliases=artists,
                 detail_link=detail_link,
             )
@@ -755,12 +762,12 @@ class FnMusicPlaylistSync(_PluginBase):
             page += 1
 
     def _subscribe_album(self, album: dict):
-        """创建 MoviePilot 原生整专订阅（零 monkey-patch，原生分类/下载/硬链刮削）。"""
+        """创建 MoviePilot 原生整专订阅（零 monkey-patch，剥离装帧后缀、不传严格年份以减少误杀）。"""
         options = self._download_options()
         sites = self._config.get("subscribe_sites") or []
         return SubscribeChain().add(
-            title=album["album"],
-            year=str(album["year"]) if album.get("year") else "",
+            title=clean_album_title(album["album"]),
+            year="",
             mtype=MediaType.MUSIC,
             media_source=MediaSource(album["media_source"]),
             media_id=album["media_id"],
@@ -825,6 +832,49 @@ class FnMusicPlaylistSync(_PluginBase):
             logger.info(f"专辑立即搜索：{len(targets)} 张专辑订阅已进入原生搜索队列，立即唤醒={started}")
         return len(targets)
 
+    def _latest_search_task_states(self, subscription_ids):
+        """只读查询每个专辑订阅最新一次 MP 搜索任务状态，用于对齐 MP 原生 N -> R 非阻塞退场。"""
+        sids = [int(sid) for sid in subscription_ids if sid]
+        if not sids:
+            return {}
+        try:
+            from sqlalchemy import select
+            from app.db.models.subscriptionsearch import SubscriptionSearchTask
+            from app.db.uow import run_sync_transaction
+
+            def _query(session):
+                stmt = (
+                    select(
+                        SubscriptionSearchTask.subscription_id,
+                        SubscriptionSearchTask.state,
+                    )
+                    .where(SubscriptionSearchTask.subscription_id.in_(sids))
+                    .order_by(
+                        SubscriptionSearchTask.updated_at.desc(),
+                        SubscriptionSearchTask.id.desc(),
+                    )
+                )
+                states = {}
+                for sub_id, task_state in session.execute(stmt).all():
+                    if sub_id not in states:
+                        states[int(sub_id)] = str(task_state or "")
+                return states
+
+            return run_sync_transaction(_query)
+        except Exception:
+            return {}
+
+    def _history_album_keys(self):
+        keys, page = set(), 1
+        while True:
+            result = list_subscription_history({"media_types": [MediaType.MUSIC]}, {"page": page, "count": 200})
+            for item in result.items:
+                if str(item.media_source or "") in MUSIC_SOURCES and getattr(item, "music_type", None) == "album":
+                    keys.add(media_key(item.media_source, item.media_id))
+            if not result.has_next:
+                return keys
+            page += 1
+
     def maintain_subscriptions(self, *, now=None):
         now = float(now if now is not None else time.time())
         active_subs = {}
@@ -838,10 +888,18 @@ class FnMusicPlaylistSync(_PluginBase):
                 break
             page += 1
 
+        task_states = self._latest_search_task_states(active_subs.keys())
+        history_keys = self._history_album_keys()
         chain = SubscribeChain()
 
         def get_subscription(sid):
             return active_subs.get(sid)
+
+        def get_search_task_state(sid):
+            return task_states.get(int(sid)) if sid else None
+
+        def is_in_history(_gkey, album):
+            return media_key(album.get("media_source"), album.get("media_id")) in history_keys
 
         def delete_subscription(sid):
             if hasattr(chain, "delete"):
@@ -852,8 +910,23 @@ class FnMusicPlaylistSync(_PluginBase):
             active_subs.pop(sid, None)
 
         def has_active_download(_gkey, _album, sub):
-            state_val = str(getattr(sub, "state", "") or "").upper() if sub is not None else ""
-            return state_val in ("D", "DOWNLOADING")
+            if sub is None:
+                return False
+            state_val = str(getattr(sub, "state", "") or "").upper()
+            if state_val in ("D", "DOWNLOADING"):
+                return True
+            note = getattr(sub, "note", None)
+            if note:
+                if isinstance(note, (list, dict, set, tuple)):
+                    if len(note) > 0:
+                        return True
+                elif str(note).strip() not in ("", "[]", "{}"):
+                    return True
+            total = getattr(sub, "total_episode", None)
+            lack = getattr(sub, "lack_episode", None)
+            if isinstance(total, int) and total > 0 and isinstance(lack, int) and 0 <= lack < total:
+                return True
+            return False
 
         def _on_delete_error(gkey, sid, exc):
             logger.warning(f"专辑订阅维护删除失败（key={gkey}, sid={sid}）：{str(exc)[:180]}")
@@ -861,11 +934,14 @@ class FnMusicPlaylistSync(_PluginBase):
         res = retire_unfound_albums(
             self._state,
             now=now,
-            give_up_hours=float(self._config.get("give_up_hours", 12) or 0),
+            give_up_hours=float(self._config.get("give_up_hours", 2) or 0),
             get_subscription=get_subscription,
             delete_subscription=delete_subscription,
             has_active_download=has_active_download,
             save=self._save,
+            get_search_task_state=get_search_task_state,
+            is_in_history=is_in_history,
+            retire_after_search=True,
             on_delete_error=_on_delete_error,
         )
         self._state["last_retirement"] = {"at": now, **res}
@@ -1166,14 +1242,14 @@ class FnMusicPlaylistSync(_PluginBase):
             ("VSwitch", "dry_run", "只预览歌单与同步飞牛歌单，暂不创建 PT 订阅", {}),
             ("VTextarea", "playlist_urls", "QQ 音乐歌单：每行一个链接或 ID", {"rows": 4, "autoGrow": True}),
             ("VTextarea", "netease_playlist_urls", "网易云音乐歌单：每行一个链接或 ID", {"rows": 4, "autoGrow": True}),
-            ("VTextField", "interval", "同步间隔（分钟，至少 1）", {"type": "number"}),
+            ("VTextField", "interval", "同步间隔（分钟，推荐 15）", {"type": "number"}),
             ("VTextField", "subscribe_workers", "同时创建订阅数（1–8，推荐 4）", {"type": "number"}),
             ("VSwitch", "immediate_search", "建好专辑订阅后立即搜索下载", {}),
-            ("VTextField", "max_active_subscriptions", "在途专辑订阅上限（0 = 不限）", {"type": "number", "min": 0, "max": 1000}),
-            ("VTextField", "batch_limit", "每轮最多新增专辑订阅数（0 = 不限）", {"type": "number", "min": 0, "max": 1000}),
+            ("VTextField", "max_active_subscriptions", "在途首次搜索并发上限（推荐 8，0 = 不限）", {"type": "number", "min": 0, "max": 1000}),
+            ("VTextField", "batch_limit", "每轮最多新增专辑订阅数（推荐 8，0 = 不限）", {"type": "number", "min": 0, "max": 1000}),
             ("VTextField", "subscribe_sites", "限定订阅站点 ID（逗号分隔，留空跟随 MP）", {"placeholder": "例如：2, 6, 13, 4, 11, 9, 1"}),
-            ("VTextField", "give_up_hours", "未搜到自动退场小时数（0 = 不退场，推荐 12）", {"type": "number", "min": 0, "max": 8760}),
-            ("VTextField", "not_found_cooldown_days", "未搜到冷却复查天数（0 = 手动重试）", {"type": "number", "min": 0, "max": 3650}),
+            ("VTextField", "give_up_hours", "搜索卡死兜底退场小时数（搜完无果默认立即退场，推荐 2）", {"type": "number", "min": 0, "max": 8760}),
+            ("VTextField", "not_found_cooldown_days", "未命中冷队列复查天数（推荐 7，0 = 仅手动重试）", {"type": "number", "min": 0, "max": 3650}),
             ("VTextField", "downloader", "下载器（留空跟随 MP 默认）", {"placeholder": "使用 MP 音乐订阅或系统默认下载器"}),
             ("VTextField", "save_path", "下载目录（留空跟随 MP 音乐目录）", {"placeholder": "使用设置中的音乐下载目录"}),
             ("VTextField", "library_path", "音乐库目录（留空跟随 MP 音乐目录，仅飞牛不可用时兜底）", {"placeholder": "使用设置中的音乐库目录"}),
@@ -1194,7 +1270,7 @@ class FnMusicPlaylistSync(_PluginBase):
             "content": [{
                 "component": "VAlert",
                 "props": {"type": "info", "variant": "tonal"},
-                "text": "v2.0.0：飞牛曲库直连对账只增不删进 FN 歌单；缺失歌曲按专辑聚合，走 MoviePilot 原生整专搜索、qB 自动分类与硬链刮削，零侵入补丁。",
+                "text": "v2.1.0：对齐 MoviePilot 原生 N→R 状态机与搜索任务表的非阻塞队列（首次全站搜完无果即刻退场进冷池，零队头阻塞）；专辑元数据剥离 Deluxe/Explicit 装帧后缀并放宽重发年份；飞牛曲库直连对账只增不删进 FN 歌单。",
             }],
         })
         return [{"component": "VForm", "content": [{"component": "VRow", "content": content}]}], {
@@ -1202,14 +1278,14 @@ class FnMusicPlaylistSync(_PluginBase):
             "dry_run": True,
             "playlist_urls": self._config.get("playlist_urls", ""),
             "netease_playlist_urls": self._config.get("netease_playlist_urls", ""),
-            "interval": 60,
+            "interval": 15,
             "subscribe_workers": 4,
             "immediate_search": True,
-            "max_active_subscriptions": 40,
-            "batch_limit": 20,
+            "max_active_subscriptions": 8,
+            "batch_limit": 8,
             "subscribe_sites": [],
-            "give_up_hours": 12,
-            "not_found_cooldown_days": 0,
+            "give_up_hours": 2,
+            "not_found_cooldown_days": 7,
             "downloader": "",
             "save_path": "",
             "library_path": "",

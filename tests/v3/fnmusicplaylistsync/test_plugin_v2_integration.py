@@ -198,7 +198,7 @@ class _FakeFnClient:
 
 def test_v2_metadata_zero_monkeypatch_and_legacy_give_up_days_migration(monkeypatch, tmp_path):
     module, _, events = _load_v2_plugin(monkeypatch, tmp_path)
-    assert module.FnMusicPlaylistSync.plugin_version == "2.0.2"
+    assert module.FnMusicPlaylistSync.plugin_version == "2.1.0"
     assert events.registered == [("transfer.complete", "on_transfer_complete")]
 
     plugin = module.FnMusicPlaylistSync()
@@ -317,4 +317,51 @@ def test_v2_on_transfer_complete_schedules_backoff_rechecks_and_cleans_legacy_re
     cleaned = plugin.cleanup_legacy_recordings()
     assert cleaned == {"success": True, "removed": 2, "failed": 0}
     assert set(sub_state["active"].keys()) == {3, 4}
+    plugin.stop_service()
+
+
+def test_v21_non_blocking_pipeline_strips_deluxe_and_advances_queue_immediately(monkeypatch, tmp_path):
+    module, sub_state, _ = _load_v2_plugin(monkeypatch, tmp_path)
+    plugin = module.FnMusicPlaylistSync()
+    plugin.init_plugin({
+        "enabled": True,
+        "dry_run": False,
+        "playlist_urls": "9806963872",
+        "max_active_subscriptions": 1,
+        "batch_limit": 1,
+        "give_up_hours": 2,
+        "not_found_cooldown_days": 7,
+        "immediate_search": True,
+        "fnmusic_enabled": False,
+    })
+
+    songs = [
+        {"mid": "q_ed1", "id": 1, "source": "qqmusic", "source_id": "q_ed1", "title": "Shape of You", "artists": ["Ed Sheeran"], "album": "÷ (Deluxe)", "album_mid": "alb_div", "year": 2017, "duration": 233},
+        {"mid": "q_ed2", "id": 2, "source": "qqmusic", "source_id": "q_ed2", "title": "Perfect", "artists": ["Ed Sheeran"], "album": "÷ (Deluxe)", "album_mid": "alb_div", "year": 2017, "duration": 263},
+        {"mid": "q_lb1", "id": 3, "source": "qqmusic", "source_id": "q_lb1", "title": "融化", "artists": ["梁博"], "album": "迷藏", "album_mid": "alb_mz", "year": 2015, "duration": 240},
+    ]
+    plugin._fetch_playlists = lambda pids: ({"9806963872": {"id": "9806963872", "title": "FN", "total": len(songs), "songs": songs}}, {})
+    plugin._library_index = lambda settings=None: {}
+
+    # Sync 1: Creates 1 subscription for ÷ (Deluxe), stripped to "÷" with year=None!
+    res1 = plugin.sync()
+    assert res1["created"] == 1
+    first_sub = next(iter(sub_state["active"].values()))
+    assert first_sub.name == "÷"
+    media = plugin.recognize_media(media_source=first_sub.media_source, media_id=first_sub.media_id, music_type="album")
+    assert media.title == "÷"
+    assert media.album == "÷"
+    assert media.year is None
+
+    # Simulate MP finishing search for first_sub with 0 hits (state="R", task_state="completed").
+    plugin._latest_search_task_states = lambda sids: {first_sub.id: "completed"}
+
+    # Sync 2 (moments later, well under give_up_hours=2): MUST immediately retire ÷ (Deluxe)
+    # and advance the queue to create the subscription for 迷藏 with ZERO blocking!
+    res2 = plugin.sync()
+    assert res2["retired"] == 1
+    assert first_sub.id in sub_state["deleted"]
+    assert res2["created"] == 1
+    second_sub = next(iter(sub_state["active"].values()))
+    assert second_sub.name == "迷藏"
     plugin.stop_service()

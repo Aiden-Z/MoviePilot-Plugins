@@ -2,12 +2,13 @@
   "FnMusicPlaylistSync": {
     "name": "飞牛音乐歌单同步",
     "description": "v2.0.0 架构重构：QQ/网易云双歌单与飞牛音乐全量曲库直连对账（简繁/双语匹配、只增不删入 FN 歌单），缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅，零侵入补丁。",
-    "version": "2.0.2",
+    "version": "2.1.0",
     "author": "Aiden-Z",
     "level": 1,
     "system_version": ">=3.1.6,<4",
     "icon": "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png",
     "history": {
+      "v2.1.0": "对齐 MoviePilot 原生 N→R 状态机与搜索任务表重构为非阻塞队列：首次全站搜索结束无命中立即退场进冷队列释放坑位（彻底消除失败阻塞队列），修复真实 SubscriptionSnapshot 无 last_search 字段导致无法退场的问题；剥离 Deluxe/Explicit/Remastered 等装帧后缀并不强传重发年份以提升 PT 整专命中率。",
       "v2.0.2": "为专辑识别结果补充 total_tracks 字段，满足 MoviePilot v3.3.0 原生专辑订阅目标校验。",
       "v2.0.1": "修复 get_media_source / recognize_music 模块契约，确保 MoviePilot 原生专辑订阅可正确识别 QQ/网易云专辑身份。",
       "v2.0.0": "全面架构重构：1) 飞牛音乐曲库直连对账（内置简繁统一与双语/组合歌手拆分，凡飞牛已有歌曲无论自动/手动整理均直接入 FN 歌单，入库后自动退避复核）；2) 缺失歌曲按专辑聚合，彻底移除所有 monkey-patch，100% 走 MoviePilot 原生整专订阅、qB 自动分类与硬链刮削；3) 上游歌单拉取失败不再阻断飞牛对账与专辑补库；4) 支持按小时自动退场释放订阅配额。",

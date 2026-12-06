@@ -75,6 +75,9 @@ def _mirror_album_status(state: dict, album: dict) -> None:
             item["error"] = ""
 
 
+_TERMINAL_SEARCH_STATES = frozenset({"completed", "failed", "skipped", "cancelled"})
+
+
 def retire_unfound_albums(
     state: dict,
     *,
@@ -84,12 +87,16 @@ def retire_unfound_albums(
     delete_subscription,
     has_active_download,
     save,
+    get_search_task_state=None,
+    is_in_history=None,
+    retire_after_search: bool = True,
     on_delete_error=None,
 ) -> dict:
-    """维护在途专辑订阅：
+    """非阻塞维护在途专辑订阅（对齐 MoviePilot 原生 N -> R 状态机与搜索任务表）：
     1. 专辑内所有歌单曲目均已入飞牛/曲库 -> 清理原订阅并标为 library（completed++）；
-    2. 已完成主动搜索且超过 give_up_hours 且无在途下载 -> 删除 MP 订阅并标为 not_found（retired++），立刻腾出名额；
-    3. 外部已删除/消失的孤儿订阅 -> 清理 subscription_id，避免永久占用配额。
+    2. 首次搜索已结束且无命中（MP state='R' 且搜索任务处于终态，且无在途下载）-> 立刻退场进冷队列（not_found），零等待释放名额；
+    3. 搜索异常卡死超过兜底超时 give_up_hours（且无在途下载）-> 强制退场进冷队列，防止单条异常阻塞后续队列；
+    4. 外部已完成进历史（is_in_history=True）-> 保留等待飞牛扫描入库；外部手动删除 -> 归还待订阅或按超时退场。
     """
     retired = 0
     completed = 0
@@ -97,6 +104,7 @@ def retire_unfound_albums(
     tracks = state.get("tracks") or {}
     give_up = float(give_up_hours or 0)
     give_up_seconds = give_up * SECONDS_PER_HOUR if give_up > 0 else 0
+    history_grace_seconds = max(give_up_seconds, 24 * SECONDS_PER_HOUR)
 
     for gkey, album in (state.get("albums") or {}).items():
         if album.get("status") != "subscribed":
@@ -127,12 +135,22 @@ def retire_unfound_albums(
 
         sub = get_subscription(sid) if get_subscription else None
         if sub is None:
-            # Subscription was completed or removed externally in MoviePilot.
+            # Subscription was completed (moved to subscribehistory) or removed externally in MoviePilot.
             if has_active_download and has_active_download(gkey, album, None):
                 active += 1
                 continue
             synced_at = float(album.get("synced_at") or album.get("first_seen") or now)
-            if give_up_seconds > 0 and (float(now) - synced_at) >= give_up_seconds:
+            elapsed = float(now) - synced_at
+            if is_in_history and is_in_history(gkey, album):
+                if elapsed < history_grace_seconds:
+                    active += 1
+                    continue
+                album.update(status="not_found", subscription_id=None, not_found_at=now, search_pending=False, error="")
+                _mirror_album_status(state, album)
+                save(state)
+                retired += 1
+                continue
+            if give_up_seconds > 0 and elapsed >= give_up_seconds:
                 album.update(status="not_found", subscription_id=None, not_found_at=now, search_pending=False, error="")
                 _mirror_album_status(state, album)
                 save(state)
@@ -143,24 +161,40 @@ def retire_unfound_albums(
                 save(state)
             continue
 
-        if give_up_seconds <= 0:
-            active += 1
-            continue
-
-        synced_at = float(album.get("synced_at") or album.get("first_seen") or now)
-        if (float(now) - synced_at) < give_up_seconds:
-            active += 1
-            continue
-
-        if not _sub_field(sub, "last_search"):
-            active += 1
-            continue
-
         if not _is_owned_album_subscription(album, sub):
             active += 1
             continue
 
         if has_active_download and has_active_download(gkey, album, sub):
+            active += 1
+            continue
+
+        sub_state = str(_sub_field(sub, "state", "") or "").upper()
+        task_state = str(get_search_task_state(sid) or "").strip().lower() if get_search_task_state else ""
+        synced_at = float(album.get("synced_at") or album.get("first_seen") or now)
+        elapsed = float(now) - synced_at
+
+        # Path 1: Non-blocking immediate retirement once MP finished initial search (N -> R & terminal search task).
+        search_finished_empty = (
+            retire_after_search
+            and sub_state == "R"
+            and task_state in _TERMINAL_SEARCH_STATES
+        )
+
+        # Path 2: Safety fallback timeout so stuck/hung searches can never block the queue indefinitely.
+        explicitly_unsearched_legacy = (
+            _has_field(sub, "last_search")
+            and not _sub_field(sub, "last_search")
+            and not sub_state
+            and not task_state
+        )
+        timed_out = (
+            give_up_seconds > 0
+            and elapsed >= give_up_seconds
+            and not explicitly_unsearched_legacy
+        )
+
+        if not (search_finished_empty or timed_out):
             active += 1
             continue
 

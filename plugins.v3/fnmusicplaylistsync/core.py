@@ -67,6 +67,30 @@ _TRAD_TO_SIMP = str.maketrans({
 _PAREN_SEGMENT_RE = re.compile(r"[\(\[（【]([^()\[\]（）【】]+)[\)\]）】]")
 _ARTIST_SPLIT_RE = re.compile(r"\s*(?:/|、|&|,|，|;|；|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|×)\s*", re.IGNORECASE)
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_ALBUM_PACKAGING_RE = re.compile(
+    r"\s*[\[(（【]\s*(?:"
+    r"(?:(?:super|standard|special|limited|expanded|collector(?:'s)?|anniversary|bonus\s+track|target|international|japanese|clean|explicit|\d{4}|\d+(?:st|nd|rd|th))\s+)*"
+    r"(?:deluxe|explicit|clean|expanded|special|limited|anniversary|standard|remaster(?:ed)?|bonus\s+tracks?)"
+    r"(?:\s+(?:edition|version|ver\.?|reissue|release|album|cut|mix))*"
+    r"|(?:豪华版|典藏版|纪念版|重制版|周年版|庆功版|数字专辑|珍藏版|特别版|限定版|精装版)"
+    r")\s*[\])）】]",
+    re.IGNORECASE,
+)
+
+
+def clean_album_title(value: str) -> str:
+    """剥离仅表示装帧/发行的后缀（如 Deluxe/Explicit/Remastered/豪华版），保留 Live/Remix 等录音版本边界。"""
+    raw = html.unescape(str(value or "")).strip()
+    if not raw:
+        return ""
+    cleaned = raw
+    while True:
+        updated = _ALBUM_PACKAGING_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or raw
 
 
 def to_simplified(value: str) -> str:
