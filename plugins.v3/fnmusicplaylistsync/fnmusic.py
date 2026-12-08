@@ -448,8 +448,42 @@ def _song_artist_keys(obj: dict) -> set[str]:
     return _artist_keys(obj.get("artists")) or _artist_keys(obj.get("artist"))
 
 
+_DASH_SUBTITLE_RE = re.compile(
+    r"\s+[-–—]\s+(?:"
+    r"(?:电影|電影|电视剧|電視劇|无线电视剧|無線電視劇|网剧|網劇|动画|動畫|游戏|遊戲|影视|影視|主题曲|主題曲|插曲|片尾曲|片头曲|片頭曲|原声|原聲)"
+    r"|(?:from\s+the\s+first\s+take|remaster(?:ed)?|digital\s*master|\d{4}\s*(?:digital\s*)?remaster(?:ed)?|mono|stereo|single\s+version|album\s+version|radio\s+edit|bonus\s+track|explicit|clean)"
+    r").*$",
+    re.IGNORECASE,
+)
+
+
 def _title_alias_key(title: str) -> str:
-    return text_key(_BRACKET_RE.sub("", str(title or "")))
+    stripped = _DASH_SUBTITLE_RE.sub("", str(title or "")).strip()
+    return text_key(_BRACKET_RE.sub("", stripped))
+
+
+def _title_alias_keys(title: str, track_artists: set[str]) -> set[str]:
+    keys: set[str] = set()
+    raw = str(title or "").strip()
+    if not raw:
+        return keys
+    no_dash = _DASH_SUBTITLE_RE.sub("", raw).strip()
+    no_bracket = _BRACKET_RE.sub("", no_dash).strip()
+    for candidate in (no_dash, no_bracket, _BRACKET_RE.sub("", raw).strip()):
+        key = text_key(candidate)
+        if key:
+            keys.add(key)
+    # Handle files tagged as "Artist-Title" or "Artist - Title" when left side matches a known artist
+    if "-" in raw and track_artists:
+        left, right = raw.split("-", 1)
+        left_key = text_key(left)
+        if left_key and left_key in track_artists:
+            right_clean = _BRACKET_RE.sub("", _DASH_SUBTITLE_RE.sub("", right).strip()).strip()
+            for candidate in (right, right_clean):
+                rkey = text_key(candidate)
+                if rkey:
+                    keys.add(rkey)
+    return keys
 
 
 class FeiniuTrackIndex:
@@ -483,8 +517,7 @@ class FeiniuTrackIndex:
             exact_key = text_key(raw_title)
             if exact_key:
                 self.by_exact_title.setdefault(exact_key, []).append((guid, trk_artists))
-            alias_key = _title_alias_key(raw_title)
-            if alias_key:
+            for alias_key in _title_alias_keys(raw_title, trk_artists):
                 self.by_alias_title.setdefault(alias_key, []).append((guid, trk_artists))
 
     def track_path(self, guid: str) -> str:
@@ -536,8 +569,7 @@ class FeiniuTrackIndex:
                 hit = self._pick_best_artist(entries, song_artists)
                 if hit:
                     return hit
-            alias_key = _title_alias_key(song_title)
-            if alias_key:
+            for alias_key in _title_alias_keys(song_title, song_artists):
                 alias_entries = self.by_alias_title.get(alias_key)
                 if alias_entries:
                     hit = self._pick_best_artist(alias_entries, song_artists)

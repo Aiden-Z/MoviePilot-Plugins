@@ -9,9 +9,12 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 try:
-    from zhconv import convert as _zhconv_convert  # type: ignore
-except Exception:  # pragma: no cover - optional in bare unit-test venv
-    _zhconv_convert = None
+    from app.foundation.text import convert as _zhconv_convert  # type: ignore
+except Exception:  # pragma: no cover - outside MoviePilot runtime
+    try:
+        from zhconv import convert as _zhconv_convert  # type: ignore
+    except Exception:  # pragma: no cover - optional in bare unit-test venv
+        _zhconv_convert = None
 
 
 class PlaylistError(ValueError):
@@ -20,6 +23,15 @@ class PlaylistError(ValueError):
 
 MUSIC_SOURCES = ("qqmusic", "netease")
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".wav", ".aac", ".ape", ".dsf", ".aiff", ".aif", ".ogg", ".opus", ".wma"}
+
+# Native MoviePilot per-subscription custom_words for common PT music naming styles
+# (bracketed Chinese PT tags, Scene FLAC releases, and no-space hyphen releases).
+MUSIC_CUSTOM_WORDS = (
+    "@global",
+    r"^\[([^\[\]]+)\]\[([^\[\]]+)\](?:\[[^\[\]]+\])*?\[((?:19|20)\d{2})\]\[([^\[\]]+)\].*$ => \2 - \1 \3 - \4",
+    r"^([^-]+)-([^-]+)-(?:(?:PROPER|REPACK|REMASTERED|LIMITED|DELUXE|WEB|CD|VINYL|2CD|3CD|EP|SINGLE|LP)-)*(FLAC|ALAC|MP3|WAV|APE|DSD)-((?:19|20)\d{2})-[A-Za-z0-9_]+$ => \1 - \2 \4 - \3",
+    r"^([^-\s][^-\n]*?)-([^-\s][^-\n]*?)\s+((?:19|20)\d{2})\s+(FLAC|ALAC|MP3|WAV|APE|DSD)\b.*$ => \1 - \2 \3 - \4",
+)
 
 # Offline Traditional -> Simplified fallback table when zhconv is unavailable.
 _TRAD_TO_SIMP = str.maketrans({
@@ -62,6 +74,7 @@ _TRAD_TO_SIMP = str.maketrans({
     "龔": "龚", "龜": "龟", "專": "专", "輯": "辑", "啟": "启", "迴": "回", "煙": "烟", "腳": "脚",
     "豔": "艳", "衛": "卫", "衝": "冲", "觸": "触", "謎": "谜", "豐": "丰", "躍": "跃", "軀": "躯",
     "軌": "轨", "軒": "轩", "釀": "酿", "韓": "韩", "牀": "床", "峯": "峰", "巖": "岩",
+    "師": "师", "島": "岛", "櫻": "樱", "濱": "滨", "澤": "泽", "僕": "仆", "藝": "艺",
 })
 
 _PAREN_SEGMENT_RE = re.compile(r"[\(\[（【]([^()\[\]（）【】]+)[\)\]）】]")

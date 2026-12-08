@@ -68,6 +68,7 @@ def _load_v2_plugin(monkeypatch, tmp_path):
                 music_type=kw.get("music_type"),
                 best_version=kw.get("best_version", 0),
                 sites=kw.get("sites"),
+                custom_words=kw.get("custom_words"),
                 state="R",
                 last_search=None,
             )
@@ -198,7 +199,7 @@ class _FakeFnClient:
 
 def test_v2_metadata_zero_monkeypatch_and_legacy_give_up_days_migration(monkeypatch, tmp_path):
     module, _, events = _load_v2_plugin(monkeypatch, tmp_path)
-    assert module.FnMusicPlaylistSync.plugin_version == "2.1.0"
+    assert module.FnMusicPlaylistSync.plugin_version == "2.1.1"
     assert events.registered == [("transfer.complete", "on_transfer_complete")]
 
     plugin = module.FnMusicPlaylistSync()
@@ -348,6 +349,7 @@ def test_v21_non_blocking_pipeline_strips_deluxe_and_advances_queue_immediately(
     assert res1["created"] == 1
     first_sub = next(iter(sub_state["active"].values()))
     assert first_sub.name == "÷"
+    assert first_sub.custom_words and "@global" in first_sub.custom_words and "=>" in first_sub.custom_words
     media = plugin.recognize_media(media_source=first_sub.media_source, media_id=first_sub.media_id, music_type="album")
     assert media.title == "÷"
     assert media.album == "÷"

@@ -2,12 +2,13 @@
   "FnMusicPlaylistSync": {
     "name": "飞牛音乐歌单同步",
     "description": "v2.0.0 架构重构：QQ/网易云双歌单与飞牛音乐全量曲库直连对账（简繁/双语匹配、只增不删入 FN 歌单），缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅，零侵入补丁。",
-    "version": "2.1.0",
+    "version": "2.1.1",
     "author": "Aiden-Z",
     "level": 1,
     "system_version": ">=3.1.6,<4",
     "icon": "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png",
     "history": {
+      "v2.1.1": "接入 MoviePilot 内置简繁转换器（修复容器内未装 zhconv 导致米津玄師/中島美嘉等漏匹配的问题）；增强飞牛直连对账对影视副标题（- 电影/插曲/From THE FIRST TAKE）与艺人前缀（Artist-Title）的识别；为音乐专辑订阅自动附加原生 custom_words 识别词，零改 MP 源码兼容方括号（[专辑][艺人]）、Scene 与无空格连字符音乐种子命名。",
       "v2.1.0": "对齐 MoviePilot 原生 N→R 状态机与搜索任务表重构为非阻塞队列：首次全站搜索结束无命中立即退场进冷队列释放坑位（彻底消除失败阻塞队列），修复真实 SubscriptionSnapshot 无 last_search 字段导致无法退场的问题；剥离 Deluxe/Explicit/Remastered 等装帧后缀并不强传重发年份以提升 PT 整专命中率。",
       "v2.0.2": "为专辑识别结果补充 total_tracks 字段，满足 MoviePilot v3.3.0 原生专辑订阅目标校验。",
       "v2.0.1": "修复 get_media_source / recognize_music 模块契约，确保 MoviePilot 原生专辑订阅可正确识别 QQ/网易云专辑身份。",

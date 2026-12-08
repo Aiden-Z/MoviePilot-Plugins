@@ -30,6 +30,7 @@ from app.sdk.scheduler import add_plugin_once_job
 
 from .core import (
     AUDIO_EXTENSIONS,
+    MUSIC_CUSTOM_WORDS,
     MUSIC_SOURCES,
     PlaylistError,
     aggregate_albums,
@@ -109,7 +110,7 @@ class FnMusicPlaylistSync(_PluginBase):
     plugin_name = "飞牛音乐歌单同步"
     plugin_desc = "持续同步 QQ 与网易云歌单：飞牛曲库直连对账只增不删进 FN 歌单，缺失歌曲按专辑聚合走 MoviePilot 原生整专订阅（非阻塞队列）。"
     plugin_icon = "https://raw.githubusercontent.com/Aiden-Z/MoviePilot-Plugins/main/icons/MusicPlaylistSync-1.7.1.png"
-    plugin_version = "2.1.0"
+    plugin_version = "2.1.1"
     plugin_author = "Aiden-Z"
     author_url = "https://github.com/Aiden-Z/MoviePilot-Plugins"
     plugin_config_prefix = "fnmusicplaylistsync_"
@@ -762,7 +763,7 @@ class FnMusicPlaylistSync(_PluginBase):
             page += 1
 
     def _subscribe_album(self, album: dict):
-        """创建 MoviePilot 原生整专订阅（零 monkey-patch，剥离装帧后缀、不传严格年份以减少误杀）。"""
+        """创建 MoviePilot 原生整专订阅（零 monkey-patch，剥离装帧后缀、不传严格年份，并附带音乐专用自定义识别词）。"""
         options = self._download_options()
         sites = self._config.get("subscribe_sites") or []
         return SubscribeChain().add(
@@ -775,6 +776,7 @@ class FnMusicPlaylistSync(_PluginBase):
             downloader=options["downloader"],
             save_path=options["save_path"],
             sites=list(sites) if sites else None,
+            custom_words="\n".join(MUSIC_CUSTOM_WORDS),
             best_version=0,
             exist_ok=True,
             message=False,

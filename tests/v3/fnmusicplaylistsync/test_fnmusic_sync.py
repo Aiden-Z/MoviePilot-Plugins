@@ -724,3 +724,22 @@ def test_match_fnmusic_track_handles_traditional_chinese_and_bilingual_artist_ta
     assert index.match({"title": "一路向北", "artists": ["周杰伦"]}) == "fn-jay-trad"
     assert index.match({"title": "白鸽", "artists": ["伍佰 & China Blue"]}) == "fn-wubai"
     assert index.match({"title": "泡沫", "artists": ["G.E.M.邓紫棋"]}) == "fn-gem"
+
+
+def test_match_fnmusic_track_handles_soundtrack_dash_subtitles_artist_prefix_and_kanji():
+    fnmusic = load_fnmusic()
+    tracks = [
+        {"guid": "fn-yonezu", "title": "Lemon", "artists": [{"name": "米津玄师"}]},
+        {"guid": "fn-mika", "title": "僕が死のうと思ったのは - From THE FIRST TAKE", "artists": [{"name": "中岛美嘉"}]},
+        {"guid": "fn-karen", "title": "这世界那么多人 - 电影《我要我们在一起》主题曲", "artists": [{"name": "莫文蔚"}]},
+        {"guid": "fn-beyond", "title": '不再犹豫 - 电影"Beyond 日记"插曲', "artists": [{"name": "Beyond"}]},
+        {"guid": "fn-delacey", "title": "Delacey-Dream It Possible", "artists": [{"name": "Delacey"}]},
+    ]
+    index = fnmusic.FeiniuTrackIndex(tracks)
+    assert index.match({"title": "Lemon", "artists": ["米津玄師"]}) == "fn-yonezu"
+    assert index.match({"title": "僕が死のうと思ったのは", "artists": ["中島美嘉"]}) == "fn-mika"
+    assert index.match({"title": "这世界那么多人", "artists": ["莫文蔚"]}) == "fn-karen"
+    assert index.match({"title": "不再犹豫", "artists": ["Beyond"]}) == "fn-beyond"
+    assert index.match({"title": "Dream It Possible", "artists": ["Delacey"]}) == "fn-delacey"
+    # Artist mismatch MUST still be rejected even when title matches
+    assert index.match({"title": "Lemon", "artists": ["Other Artist"]}) is None
